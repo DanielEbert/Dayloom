@@ -62,7 +62,7 @@ export function excerpt({ heading, body }: Entry) {
 }
 
 export async function api<T>(url = '/api/entries', method = 'GET', body?: FormData): Promise<T> {
-  const res = await fetch(url, { method, body, headers: { 'X-Daybook': '1' } });
+  const res = await fetch(url, { method, body, headers: { 'X-Dayloom': '1' } });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw new Error(data?.error ?? 'Couldn’t reach the diary. Please try again.');

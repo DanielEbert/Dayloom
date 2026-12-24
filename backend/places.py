@@ -6,6 +6,8 @@ from functools import cache
 from itertools import chain
 from pathlib import Path
 
+PLACES = Path(__file__).parent / "data" / "places.json.gz"
+
 
 def key(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold())
@@ -15,7 +17,7 @@ def key(text):
 @cache
 def index():
     names = {}
-    with gzip.open(Path(__file__).with_name("places.json.gz"), "rt", encoding="utf-8") as file:
+    with gzip.open(PLACES, "rt", encoding="utf-8") as file:
         for country, lat, lng, name, *aliases in json.load(file):
             place = dict(name=name, country=country, lat=lat, lng=lng)
             for alias in {key(value) for value in [name, *aliases]}:

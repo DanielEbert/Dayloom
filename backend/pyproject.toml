@@ -1,8 +1,9 @@
 [project]
-name = "daybook"
+name = "dayloom"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.16,<2",
     "fastapi>=0.115,<1",
     "pillow>=12,<14",
     "python-multipart>=0.0.20,<1",
@@ -12,3 +13,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["httpx2"]
+
+[tool.alembic]
+script_location = "%(here)s/migrations"
+prepend_sys_path = ["."]

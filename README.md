@@ -1,6 +1,6 @@
-# Daybook
+# Dayloom
 
-![Daybook timeline showing Lake Lucerne and Heidelberg](docs/screenshots/timeline.jpg)
+![Dayloom timeline showing Lake Lucerne and Heidelberg](docs/screenshots/timeline.jpg)
 
 ![Lake Lucerne entry showing Chapel Bridge and the Water Tower](docs/screenshots/lake-lucerne.jpg)
 
@@ -32,28 +32,38 @@ Open [localhost:43871](http://localhost:43871). Vite proxies `/api` to FastAPI o
 New diaries start empty. The app never seeds on startup. To add three fictional entries and two sample images, run this from the project root:
 
 ```sh
-uv run --project backend backend/seed_db.py
+uv run --directory backend python -m seed.seed_db
 ```
 
-To use your local `backend/seed.py` and `backend/photos/` instead, run:
+To use your local `backend/seed/seed.py` and `backend/seed/photos/` instead, run:
 
 ```sh
-uv run --project backend backend/seed_db.py --private
+uv run --directory backend python -m seed.seed_db --private
 ```
 
 Both commands create the database if needed and refuse to add data if any entries already exist. They use the same `DIARY_DB` setting as the app. Refresh the page if the diary is already open.
 
 ## Data and privacy
 
-Git ignores `backend/seed.py`, `backend/photos/`, and the default SQLite database. The fictional entries in `backend/dummy_seeds.py` and images in `backend/dummy_photos/` are included in the repository.
+Git ignores `backend/seed/seed.py`, `backend/seed/photos/`, and the default SQLite database. The fictional entries in `backend/seed/dummy_seeds.py` and images in `backend/seed/dummy_photos/` are included in the repository.
 
 This single-user app has no login or database encryption. Keep the servers on loopback.
 
-To back up the diary, stop the server and copy `backend/diary.sqlite3`. Set `DIARY_DB` to an absolute path to use a different file.
+To back up the diary, stop the server and copy `backend/data/diary.sqlite3`. Set `DIARY_DB` to an absolute path to use a different file.
 
 The `entries` table stores a heading, body, date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`), optional local time, and an optional place (`location`, `country`, `lat`, `lng`). The four place fields are either all present or all `NULL`. Each `photos` row holds a WebP image and its position within an entry. The `entry_tags` table stores ordered tags. Deleting an entry removes its photos and tags.
 
-Stop older servers before starting the new backend or running a seed command. Both upgrade existing diaries to schema version 4 automatically, moving locations from `entry_locations` into `entries` in one transaction. Older versions of the app cannot read the upgraded schema.
+### Schema changes
+
+[Alembic](https://alembic.sqlalchemy.org/) manages the schema. The app and the seed command apply pending migrations automatically. After changing the models in `backend/database.py`, generate a migration and review it before restarting the app:
+
+```sh
+uv run --directory backend alembic revision --autogenerate -m "describe the change"
+```
+
+Migrations live in `backend/migrations/versions/`. Databases created before Alembic was added are not supported. Stop the server, delete the old file, and seed again.
+
+### Maps and places
 
 Map rendering and city search run locally. The map uses public-domain [Natural Earth](https://www.naturalearthdata.com/) geography and shaded relief. City search uses a subset of [GeoNames cities5000](https://download.geonames.org/export/dump/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with simplified names, aliases, and coordinates. Run `uv run scripts/map_data.py` only to regenerate the bundled data from these sources (requires internet access).
 

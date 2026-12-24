@@ -6,14 +6,16 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+from alembic import command
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy.exc import IntegrityError
 
 from app import create_app
-from database import init_db, make_engine
-from dummy_seeds import seed
-from seed_db import seed_db
+from database import alembic_config, init_db, make_engine
+from seed.dummy_seeds import seed
+from seed.seed_db import seed_db
 
 
 def upload(color):
@@ -29,89 +31,32 @@ class DatabaseTest(unittest.TestCase):
 
 
 class MigrationTest(DatabaseTest):
-    def legacy_diary(self, version):
-        db = self.enterContext(closing(sqlite3.connect(self.path)))
-        db.executescript("""
-            CREATE TABLE entries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, time TEXT NOT NULL,
-                heading TEXT NOT NULL, body TEXT NOT NULL
-            );
-            CREATE TABLE photos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL, data BLOB NOT NULL
-            );
-            INSERT INTO entries VALUES (1, '2026', '', 'Trip', 'Notes'), (2, '2025', '', 'Home', '');
-            INSERT INTO photos VALUES (7, 1, 0, X'1234');
-            INSERT INTO entries VALUES (9, '2027', '', 'Deleted', '');
-            DELETE FROM entries WHERE id = 9;
-        """)
-        if version >= 2:
-            db.executescript("""
-                CREATE TABLE entry_tags (
-                    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                    position INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (entry_id, position)
-                );
-                INSERT INTO entry_tags VALUES (1, 0, 'Travel');
-            """)
-        if version >= 3:
-            db.executescript("""
-                CREATE TABLE entry_locations (
-                    entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                    name TEXT, country TEXT, lat REAL, lng REAL
-                );
-                INSERT INTO entry_locations VALUES (1, 'Tokyo', 'Japan', 35.68, 139.69);
-            """)
-        db.execute(f"PRAGMA user_version = {version}")
-        return db
+    def setUp(self):
+        super().setUp()
+        self.engine = make_engine(self.path)
+        self.addCleanup(self.engine.dispose)
 
-    def check_upgrade(self, version):
-        db = self.legacy_diary(version)
-        with TestClient(create_app(self.path)) as client:
-            trip, home = client.get("/api/entries").json()
-            self.assertEqual(trip["tags"], ["Travel"] if version >= 2 else [])
-            self.assertEqual(trip["location"], {
-                "name": "Tokyo", "country": "Japan", "lat": 35.68, "lng": 139.69
-            } if version >= 3 else None)
-            self.assertIsNone(home["location"])
-            self.assertEqual(trip["photos"], [7])
-            self.assertEqual(client.get("/api/photos/7").content, b"\x12\x34")
-            init_db(client.app.state.engine)
-            self.assertEqual(client.get("/api/entries").json(), [trip, home])
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
-        self.assertFalse(db.execute("PRAGMA table_info(entry_locations)").fetchall())
-        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(db.execute("SELECT seq FROM sqlite_sequence WHERE name='entries'").fetchone()[0], 9)
-        index = db.execute("PRAGMA index_info(ix_photos_entry_position)")
-        self.assertEqual([row[2] for row in index], ["entry_id", "position"])
+    def test_migrations_match_models(self):
+        init_db(self.engine)
+        command.check(alembic_config(self.engine))
 
-    def test_version_1(self):
-        self.check_upgrade(1)
-
-    def test_version_2(self):
-        self.check_upgrade(2)
-
-    def test_version_3(self):
-        self.check_upgrade(3)
-
-    def test_failed_migration_rolls_back(self):
-        db = self.legacy_diary(3)
-        db.execute("UPDATE entry_locations SET lng=NULL")
-        db.commit()
-        engine = make_engine(self.path)
-        self.addCleanup(engine.dispose)
-        with self.assertRaises(IntegrityError):
-            init_db(engine)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
-        self.assertEqual(len(db.execute("PRAGMA table_info(entries)").fetchall()), 5)
-        self.assertEqual(db.execute("SELECT name FROM entry_locations").fetchone()[0], "Tokyo")
+    def test_table_rebuild_keeps_photos(self):
+        self.assertTrue(seed_db(seed, self.path))
+        with self.engine.execution_options(write=True, foreign_keys=False).begin() as connection:
+            operations = Operations(MigrationContext.configure(connection))
+            with operations.batch_alter_table("entries", recreate="always"):
+                pass
+        with self.engine.connect() as connection:
+            count = connection.exec_driver_sql("SELECT COUNT(*) FROM photos").scalar_one()
+            self.assertEqual(count, 2)
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one(), 1)
 
 
 class DiaryTest(DatabaseTest):
     def setUp(self):
         super().setUp()
         self.client = self.enterContext(TestClient(create_app(self.path)))
-        self.headers = {"X-Daybook": "1"}
+        self.headers = {"X-Dayloom": "1"}
 
     def entries(self):
         return self.client.get("/api/entries").json()

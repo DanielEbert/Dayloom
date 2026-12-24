@@ -21,7 +21,7 @@ MAX_CONTENT_LENGTH = 64 * 1024 * 1024
 
 
 async def check_origin(request: Request):
-    if request.method in {"POST", "PUT", "DELETE"} and request.headers.get("X-Daybook") != "1":
+    if request.method in {"POST", "PUT", "DELETE"} and request.headers.get("X-Dayloom") != "1":
         raise HTTPException(403)
 
 
@@ -208,7 +208,7 @@ def create_app(database=DATABASE):
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(title="Daybook", lifespan=lifespan)
+    app = FastAPI(title="Dayloom", lifespan=lifespan)
 
     @app.exception_handler(HTTPException)
     async def error_response(request, error):

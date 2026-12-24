@@ -1,5 +1,5 @@
 {
-  "name": "daybook",
+  "name": "dayloom",
   "private": true,
   "type": "module",
   "scripts": {
@@ -7,7 +7,7 @@
     "build": "vite build",
     "start": "uv run --project backend backend/app.py",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "uv run --project backend python -m unittest discover -s backend"
+    "test": "uv run --directory backend python -m unittest discover -s tests -t ."
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",

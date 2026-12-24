@@ -126,4 +126,4 @@ with ZipFile(source("cities5000", "https://download.geonames.org/export/dump/cit
             names.append(name[:-5])
         places.append([int(fields[14]), regions.get(fields[8], fields[8]),
                        round(float(fields[4]), 5), round(float(fields[5]), 5), *names])
-save(ROOT / "backend" / "places.json.gz", [row[1:] for row in sorted(places, reverse=True)])
+save(ROOT / "backend" / "data" / "places.json.gz", [row[1:] for row in sorted(places, reverse=True)])

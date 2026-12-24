@@ -190,16 +190,16 @@
 </script>
 
 <svelte:head>
-  <title>Daybook · {view}</title>
+  <title>Dayloom · {view}</title>
   <meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 <svelte:window onscroll={trackPosition} onresize={trackPosition} onkeydown={shortcut} />
 
 <header>
   <div class="bar">
-    <button class="brand" aria-label="Daybook home" onclick={() => switchView('Timeline', 'All entries', '')}>
+    <button class="brand" aria-label="Dayloom home" onclick={() => switchView('Timeline', 'All entries', '')}>
       <img src="/mark.svg" alt="" width="40" height="35" />
-      <span>Daybook</span>
+      <span>Dayloom</span>
     </button>
     <nav aria-label="Main views">
       <button aria-pressed={view === 'Timeline'} aria-label="Timeline" onclick={() => switchView('Timeline')}>
