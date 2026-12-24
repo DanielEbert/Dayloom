@@ -12,12 +12,18 @@
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",
     "@fontsource-variable/newsreader": "^5.3.1",
-    "@lucide/svelte": "^1.96.0"
+    "@lucide/svelte": "^1.96.0",
+    "d3-selection": "^3.0.1",
+    "d3-transition": "^3.0.2",
+    "d3-zoom": "^3.0.1"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.2",
     "@sveltejs/kit": "^3.7.0",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/d3-selection": "^3.0.14",
+    "@types/d3-transition": "^3.0.9",
+    "@types/d3-zoom": "^3.0.9",
     "concurrently": "^9.2.1",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",

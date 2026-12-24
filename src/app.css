@@ -18,6 +18,7 @@
 }
 
 * { box-sizing: border-box; }
+:root:has(main.map) { scrollbar-gutter: auto; }
 body, h1, h2, h3, p, figure { margin: 0; }
 body:has(dialog[open]) { overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -92,6 +93,13 @@ button.glass:hover, button.glass[aria-expanded=true] { background: #16141099; }
 }
 .menu button:hover { background: #f6f5f1; }
 .menu .red { color: #b73920; }
+.tags-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.tag:not(.glass) { background: var(--faint); color: #59564e; }
+.tag {
+  display: inline-flex; align-items: center;
+  border-radius: 20px; font-size: 12px; font-weight: 550; padding: 3px 10px;
+  max-width: 100%; overflow-wrap: anywhere;
+}
 .segment {
   padding: 4px;
   border-radius: 12px;

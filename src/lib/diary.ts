@@ -1,10 +1,18 @@
+export type Place = { name: string; country: string; lat: number; lng: number };
+
+export function placeLabel(place: Place) {
+  return [place.name, place.country].filter(Boolean).join(', ');
+}
+
 export type Entry = {
   id: number;
   date: string;
   time: string;
   heading: string;
   body: string;
+  tags: string[];
   photos: number[];
+  location: Place | null;
 };
 
 export type Period = 'Day' | 'Month' | 'Year';

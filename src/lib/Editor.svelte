@@ -2,9 +2,13 @@
   import { onDestroy, untrack } from 'svelte';
   import { ImagePlus, Plus, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
-  import { api, message, periodOf, periods, photoUrl, today, type Entry } from './diary';
+  import TagEditor from './TagEditor.svelte';
+  import LocationEditor from './LocationEditor.svelte';
+  import { api, message, periodOf, periods, photoUrl, today, type Entry, type Place } from './diary';
 
-  let { entry, close, saved }: {
+  let { entry, available, close, saved, locate = false }: {
+    locate?: boolean;
+    available: string[];
     entry?: Entry;
     close: () => void;
     saved: (id: number, isEdit: boolean) => void;
@@ -21,6 +25,11 @@
   let time = $state(initial?.time ?? '');
   let heading = $state(initial?.heading ?? '');
   let body = $state(initial?.body ?? '');
+  let tags = $state<string[]>(initial?.tags.slice() ?? []);
+  let tagQuery = $state('');
+  let place = $state.raw<Place | null>(initial?.location ?? null);
+  let locationQuery = $state('');
+  const moved = $derived(place !== (initial?.location ?? null));
   let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({ id, url: photoUrl(id) })) ?? []);
   let picker = $state<HTMLInputElement>();
   let busy = $state(false);
@@ -29,7 +38,9 @@
   let discarding = $state(false);
   const date = $derived(day.slice(0, period === 'Day' ? 10 : period === 'Month' ? 7 : 4));
   const changed = $derived(date !== when || (period === 'Day' && time !== (initial?.time ?? '')) ||
+    moved || !!locationQuery.trim() ||
     heading !== (initial?.heading ?? '') || body !== (initial?.body ?? '') ||
+    !!tagQuery.trim() || tags.length !== (initial?.tags.length ?? 0) || tags.some((tag, i) => tag !== initial?.tags[i]) ||
     photos.length !== (initial?.photos.length ?? 0) || photos.some((p, i) => p.id !== initial?.photos[i]));
 
   function changeYear(year: string) {
@@ -68,6 +79,10 @@
       error = 'Give your entry a heading.';
       return;
     }
+    if (locationQuery.trim()) {
+      error = 'Select a location from the list or clear the location field.';
+      return;
+    }
     if (photos.reduce((sum, photo) => sum + (photo.file?.size ?? 0), 0) > 63 * 1024 * 1024) {
       error = 'Choose less than 63 MB of new photos per save.';
       return;
@@ -77,6 +92,16 @@
     form.set('time', period === 'Day' ? time : '');
     form.set('heading', heading);
     form.set('body', body);
+    if (moved) {
+      form.set('location', place?.name ?? '');
+      if (place) {
+        form.set('country', place.country);
+        form.set('lat', String(place.lat));
+        form.set('lng', String(place.lng));
+      }
+    }
+    for (const tag of tags) form.append('tags', tag);
+    if (tagQuery.trim()) form.append('tags', tagQuery);
     photos.forEach((photo, i) => {
       const key = photo.file ? `new-${i}` : String(photo.id);
       form.append('photos', key);
@@ -95,7 +120,8 @@
   }
 </script>
 
-<Dialog label={initial ? 'Edit entry' : 'New entry'} close={cancel} width="700px" focus="#heading">
+<Dialog label={initial ? 'Edit entry' : 'New entry'} close={cancel} width="700px"
+  focus={locate ? 'input[aria-label="Location"]' : '#heading'}>
   {#if discarding}
     <div class="discard">
       <h2>Discard changes?</h2>
@@ -143,6 +169,8 @@
         <input id="heading" aria-label="Heading" placeholder="Heading" required maxlength="160" bind:value={heading}/>
         <textarea aria-label="Body" placeholder="What would you like to remember?" bind:value={body}
           maxlength="100000" rows="5"></textarea>
+        <TagEditor {available} bind:tags bind:query={tagQuery}/>
+        <LocationEditor bind:place bind:query={locationQuery}/>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple
           bind:this={picker} onchange={e => add(e.currentTarget.files)} />
         {#if photos.length}

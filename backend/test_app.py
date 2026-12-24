@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from io import BytesIO
@@ -45,6 +46,69 @@ class DiaryTest(unittest.TestCase):
         init_db()
         self.assertEqual(self.entries(), [])
 
+    def test_upgrade_and_tags(self):
+        self.assertTrue(seed_db(seed))
+        before = self.entries()
+        with sqlite3.connect(app.config["DATABASE"]) as db:
+            db.execute("DROP TABLE entry_tags")
+            db.execute("PRAGMA user_version = 1")
+        init_db()
+        self.assertEqual(self.entries(), before)
+        data = {"date": "2027", "heading": "Trip", "tags": [" Travel ", "travel", " ", "New  York"]}
+        result = self.client.post("/api/entries", data=data, headers=self.headers)
+        url = f"/api/entries/{result.json['id']}"
+        init_db()
+        self.assertEqual(self.entries()[0]["tags"], ["Travel", "New York"])
+        data["tags"] = ["TRAVEL"]
+        self.client.post("/api/entries", data=data, headers=self.headers)
+        self.assertEqual(self.entries()[0]["tags"], ["Travel"])
+        data["tags"] = ["Friends"]
+        self.client.put(url, data=data, headers=self.headers)
+        self.assertEqual(self.entries()[1]["tags"], ["Friends"])
+        data["tags"] = []
+        self.client.put(url, data=data, headers=self.headers)
+        self.assertEqual(self.entries()[1]["tags"], [])
+
+    def test_locations_are_optional_and_explicit(self):
+        init_db()
+        data = {"date": "2026", "heading": "Paris", "body": "Visited London", "tags": ["Rome"]}
+        result = self.client.post("/api/entries", data=data, headers=self.headers)
+        url = f"/api/entries/{result.json['id']}"
+        self.assertIsNone(self.entries()[0]["location"])
+        self.assertNotIn("suggested", self.entries()[0])
+
+        # Version 2 diaries already have tags, but no location table.
+        with sqlite3.connect(app.config["DATABASE"]) as db:
+            db.execute("DROP TABLE entry_locations")
+            db.execute("PRAGMA user_version = 2")
+        init_db()
+        self.assertEqual(self.entries()[0]["tags"], ["Rome"])
+        self.assertIsNone(self.entries()[0]["location"])
+
+        place = {"location": "Tokyo", "country": "Japan", "lat": 35.68, "lng": 139.69}
+        self.client.put(url, data={**data, **place}, headers=self.headers)
+        init_db()
+        self.client.put(url, data=data, headers=self.headers)
+        self.assertEqual(self.entries()[0]["location"], {
+            "name": "Tokyo", "country": "Japan", "lat": 35.68, "lng": 139.69
+        })
+        self.client.put(url, data={**data, "location": ""}, headers=self.headers)
+        self.assertIsNone(self.entries()[0]["location"])
+
+        self.client.post("/api/entries", data={**data, **place, "lat": "0", "lng": "0"},
+                         headers=self.headers)
+        self.assertEqual(self.entries()[0]["location"]["lat"], 0)
+        self.client.delete(f"/api/entries/{self.entries()[0]['id']}", headers=self.headers)
+        with sqlite3.connect(app.config["DATABASE"]) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM entry_locations").fetchone()[0], 0)
+
+    def test_local_city_lookup(self):
+        found = self.client.get("/api/places", query_string={"q": "zurich, swit"}).json
+        self.assertEqual(found[0]["name"], "Zürich")
+        self.assertEqual(found[0]["country"], "Switzerland")
+        self.assertEqual(self.client.get("/api/places?q=Paris").json[0]["country"], "France")
+        self.assertEqual(self.client.get("/api/places?q=").json, [])
+
     def test_create_update_and_delete(self):
         init_db()
         data = {"date": "2027", "heading": "Übung", "body": "Hello\r\nworld",
@@ -80,6 +144,12 @@ class DiaryTest(unittest.TestCase):
             {"date": "2025-00"},
             {"date": "2024", "time": "10:00"},
             {"heading": "  "},
+            {"tags": ["a" * 51]},
+            {"location": "Missing coordinates"},
+            {"location": "Invalid", "lat": "NaN", "lng": "0"},
+            {"location": "Invalid", "lat": "91", "lng": "90"},
+            {"location": "Invalid", "lat": "0", "lng": "-181"},
+            {"location": "Valid", "lat": "0", "lng": "-180", "photos": ["invalid"]},
             {"photos": [str(before[1]["photos"][0])]},
             {"photos": ["a"], "a": (BytesIO(b"no image"), "fake.jpg")},
         ]:

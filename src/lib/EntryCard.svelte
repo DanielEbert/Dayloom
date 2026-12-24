@@ -49,6 +49,11 @@
       <span class={['copy', { album: cover && photos.length > 1 }]}>
         <span class="title">{entry.heading}</span>
         {#if snippet}<span class="excerpt">{snippet}</span>{/if}
+        {#if entry.tags.length}
+          <span class="tags-list">
+            {#each entry.tags as tag}<span class={['tag', { glass: cover }]}>{tag}</span>{/each}
+          </span>
+        {/if}
       </span>
     </button>
     {#if cover && photos.length > 1}

@@ -21,6 +21,8 @@ Open [localhost:43871](http://localhost:43871). Vite proxies `/api` to Flask on 
 
 - Hover briefly to preview an entry. Scroll or move outside to dismiss it. Click or tap an entry to keep it open. Use the arrow keys or swipe to browse photos, and select the main photo for its full frame.
 - Jump between years using the desktop scale, switch to compact view for short notes, or search with **⌘K / Ctrl+K**.
+- In **Map**, select a photo pin to read an entry or a numbered pin to explore nearby entries. Use **World view** to zoom out and **Fit entries** to return. You can also drag, pinch, scroll, or focus the map and use the arrow and +/− keys.
+- To pin an entry, select a city in the editor or enter `latitude, longitude` and select the coordinates. **Without location** lists entries you can place. Only saved locations appear on the map.
 - Follow the trail from each year’s flag. Select a date or marker to open its entry.
 - Choose **Day**, **Month**, or **Year** in the editor. Orange markers indicate days, green markers indicate months, and gold markers indicate years. Empty stretches of time are compressed.
 - Choose the **…** menu to edit or delete. Drop photos into the editor or use **Add photos**. Select a thumbnail to make it the cover. JPEG, PNG, and WebP uploads are saved as WebP copies up to 2,400 pixels on the long edge. Keep your original files separately.
@@ -49,7 +51,9 @@ This single-user app has no login or database encryption. Keep the servers on lo
 
 To back up the diary, stop the server and copy `backend/diary.sqlite3`. Set `DIARY_DB` to an absolute path to use a different file.
 
-The `entries` table stores a heading, body, date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`), and optional local time. Each `photos` row holds a WebP image and its position within an entry. Deleting the entry removes all its photos. No external storage, API keys, or network photo requests are needed.
+The `entries` table stores a heading, body, date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`), and optional local time. Each `photos` row holds a WebP image and its position within an entry. The optional `entry_locations` row stores a place name, country, latitude, and longitude. Deleting an entry removes its photos, tags, and location.
+
+Map rendering and city search run locally. The map uses public-domain [Natural Earth](https://www.naturalearthdata.com/) geography and shaded relief. City search uses a subset of [GeoNames cities5000](https://download.geonames.org/export/dump/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with simplified names, aliases, and coordinates. Run `uv run scripts/map_data.py` only to regenerate the bundled data from these sources (requires internet access).
 
 ## Checks
 
@@ -60,8 +64,3 @@ npm run build
 ```
 
 The backend tests use temporary databases.
-
-## TODO
-
-- on world map mark events
-

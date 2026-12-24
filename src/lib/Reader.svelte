@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { ArrowUpRight, ChevronLeft, ChevronRight, Maximize2, Pencil, Trash2, X } from '@lucide/svelte';
+  import { ArrowUpRight, ChevronLeft, ChevronRight, MapPin, Maximize2, Pencil, Trash2, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
-  import { fullDate, photoUrl, type Entry } from './diary';
+  import { fullDate, photoUrl, placeLabel, type Entry } from './diary';
 
   let { entry, index = 0, preview = false, close, edit, remove }: {
     entry: Entry;
@@ -69,6 +69,16 @@
           <button class="icon" aria-label="Delete entry" onclick={remove}><Trash2 size={18}/></button>
         </div>
         <h2>{entry.heading}</h2>
+        {#if entry.location}
+          <div class="location">
+            <MapPin size={15}/>{placeLabel(entry.location)}
+          </div>
+        {/if}
+        {#if entry.tags.length}
+          <div class="tags-list">
+            {#each entry.tags as tag}<span class="tag">{tag}</span>{/each}
+          </div>
+        {/if}
         <p>{#each entry.body.split(/(https?:\/\/\S+)/g) as part, i}{#if i % 2}<a href={part} target="_blank" rel="noopener noreferrer">{part.startsWith('https://maps.app.goo.gl/') ? 'Google Maps' : part}<ArrowUpRight size={16}/></a>{:else}{part}{/if}{/each}</p>
         {#if count > 1}
           <div class="strip">
@@ -110,6 +120,9 @@
   .tools .icon:hover { color: #b73920; }
   time { margin-right: auto; font-size: 15px; font-weight: 550; color: #a74222; }
   h2 { font-size: clamp(38px, 4vw, 56px); overflow-wrap: anywhere; }
+  .location { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px;
+    margin: 7px 0 10px; overflow-wrap: anywhere; }
+  .location :global(svg) { color: var(--accent); }
   p { color: #4b4842; font-size: 17px; line-height: 1.65; margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .plain p { font: 400 24px/1.6 var(--serif); margin-top: 25px; }
   a { color: #b54420; text-underline-offset: 3px; }
