@@ -1,16 +1,21 @@
 import argparse
 
-from app import HERE, app, connection, init_db
+from sqlalchemy import select
+
+from database import DATABASE, HERE, Entry, init_db, make_engine, write_session
 
 
-def seed_db(seed):
-    init_db()
-    with app.app_context(), connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM entries LIMIT 1").fetchone():
-            return False
-        seed(db)
-        return True
+def seed_db(seed, database=DATABASE):
+    engine = make_engine(database)
+    try:
+        init_db(engine)
+        with write_session(engine) as db:
+            if db.scalar(select(Entry.id).limit(1)) is not None:
+                return False
+            seed(db)
+            return True
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":
@@ -26,4 +31,4 @@ if __name__ == "__main__":
 
     if not seed_db(seed):
         raise SystemExit("Diary already contains entries. Nothing was added.")
-    print(f"Seeded {app.config['DATABASE']}")
+    print(f"Seeded {DATABASE}")

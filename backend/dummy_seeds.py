@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from database import Entry, Photo
+
 PHOTOS = Path(__file__).parent / "dummy_photos"
 ENTRIES = [
     ("2024", "", "New hobby", "Started sketching outdoors.", None,
@@ -13,16 +15,8 @@ ENTRIES = [
 
 def seed(db):
     for day, time, heading, body, photo, place in ENTRIES:
-        entry_id = db.execute(
-            "INSERT INTO entries (date, time, heading, body) VALUES (?, ?, ?, ?)",
-            (day, time, heading, body),
-        ).lastrowid
-        db.execute(
-            "INSERT INTO entry_locations (entry_id, name, country, lat, lng) VALUES (?, ?, ?, ?, ?)",
-            (entry_id, *place),
-        )
+        entry = Entry(date=day, time=time, heading=heading, body=body)
+        entry.location, entry.country, entry.lat, entry.lng = place
         if photo:
-            db.execute(
-                "INSERT INTO photos (entry_id, position, data) VALUES (?, 0, ?)",
-                (entry_id, (PHOTOS / photo).read_bytes()),
-            )
+            entry.photos.append(Photo(position=0, data=(PHOTOS / photo).read_bytes()))
+        db.add(entry)

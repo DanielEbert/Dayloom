@@ -4,13 +4,14 @@
   import 'd3-transition';
   import { zoom, zoomIdentity, type ZoomTransform } from 'd3-zoom';
   import {
-    CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Earth, Expand, Info,
+    CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Earth, Expand, Info,
     MapPin, MapPinPlus, Minus, NotebookPen, Plus, X
   } from '@lucide/svelte';
   import { dismiss, fullDate, photoUrl, placeLabel, type Entry } from '../diary';
   import Dialog from '../Dialog.svelte';
+  import MapMarker from './MapMarker.svelte';
   import { loadAtlas, paint, type Atlas } from './atlas';
-  import { frame, layout, project, worldScale, type Mapped, type Pin } from './layout';
+  import { frame, layout, previewBox, project, worldScale, type Mapped, type Pin } from './layout';
 
   let { groups, controls, read, edit, filtered, clear }: {
     groups: { year: string; items: Entry[] }[];
@@ -30,8 +31,11 @@
   let yearsOpen = $state(false);
   let infoOpen = $state(false);
   let unplacedOpen = $state(false);
+  let expanded = $state(false);
+  let preview = $state<number>();
   let hovered = $state<number>();
   let selection = $state<number[]>([]);
+  let groupZoom = 0;
   let moreLeft = $state(false), moreRight = $state(false);
   let transform = $state.raw(zoomIdentity);
   const activeYear = $derived(groups.some(g => g.year === year) ? year : '');
@@ -41,10 +45,13 @@
   const selected = $derived(mapped.filter(e => selection.includes(e.id)));
   const cards = $derived(selected.length ? selected : mapped);
   const countries = $derived(new Set(cards.map(e => e.location.country).filter(Boolean)).size);
-  const size = $derived(w < 650 || h < 360 ? 72 : Math.min(108, Math.max(86, h * .17), w * .115));
-  const pins = $derived(layout(mapped, transform, size, w, h));
+  const pins = $derived(layout(mapped, transform, w, h));
+  const activePin = $derived(preview === undefined ? undefined : pins.find(p => p.entries[0].id === preview));
+  const box = $derived(activePin && previewBox(activePin, pins, w, h));
   const world = $derived(transform.k <= worldScale(w, h) + .01);
+  const showShelf = $derived(expanded || !mapped.length);
   const behavior = zoom<HTMLCanvasElement, unknown>().clickDistance(4)
+    .on('start', () => preview = undefined)
     .on('zoom', e => transform = e.transform);
 
   async function load() {
@@ -57,14 +64,25 @@
     const surface = select(canvas).call(behavior);
     return () => { surface.interrupt().on('.zoom', null); };
   });
+  let previous: { width: number; height: number; mapped: Mapped[] } | undefined;
   $effect(() => {
     if (!w || !h) return;
-    const initial = frame(mapped, w, h);
+    const viewport = { width: w, height: h, mapped };
     behavior.scaleExtent([worldScale(w, h), 1800])
       .translateExtent([[-180, project(90)], [180, project(-90)]]);
     untrack(() => {
-      selection = [];
-      move(initial, false);
+      if (previous?.mapped !== mapped || previous.width !== w) {
+        selection = [];
+        move(frame(mapped, w, h), false);
+      } else if (selected.length) {
+        move(frame(selected, w, h, groupZoom));
+      } else {
+        // Opening the entry strip should keep the same place in the center.
+        const dy = (h - previous.height) / 2;
+        const centered = zoomIdentity.translate(transform.x, transform.y + dy).scale(transform.k);
+        move(world ? frame([], w, h) : centered, false);
+      }
+      previous = viewport;
       resetStrip();
     });
   });
@@ -72,7 +90,7 @@
   $effect(() => {
     // Repaint as the detailed terrain for this viewport loads.
     void tileRevision;
-    if (canvas && atlas && w && h) paint(canvas, atlas, transform, w, h, pins, size, () => tileRevision++);
+    if (canvas && atlas && w && h) paint(canvas, atlas, transform, w, h, pins, box, () => tileRevision++);
   });
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   function move(t: ZoomTransform, animate = true) {
@@ -108,14 +126,14 @@
     }
     hovered = undefined;
     selection = pin.entries.map(e => e.id);
-    const focus = frame(pin.entries, w, h);
-    if (focus.k >= transform.k * 3.5) move(focus);
-    else {
-      const k = Math.min(1800, transform.k * 3.5);
-      move(zoomIdentity.translate(w / 2, h / 2 + size / 3).scale(k)
-        .translate(-transform.invertX(pin.x), -transform.invertY(pin.y)));
+    const first = pin.entries[0].location;
+    const shared = pin.entries.every(e => e.location.lat === first.lat && e.location.lng === first.lng);
+    groupZoom = shared ? Math.max(80, transform.k) : Math.min(1800, Math.max(80, transform.k * 3.5));
+    if (expanded) {
+      move(frame(pin.entries, w, h, groupZoom));
+      resetStrip();
     }
-    resetStrip();
+    expanded = true;
   }
   function scrollState() {
     if (!strip) return;
@@ -137,6 +155,7 @@
   export async function reveal(id: number) {
     year = '';
     selection = [];
+    expanded = true;
     await tick();
     document.getElementById(`mapped-${id}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
@@ -144,7 +163,7 @@
 </script>
 
 <div class="map-view">
-  <div class="map" bind:clientWidth={w} bind:clientHeight={h} style:--size="{size}px">
+  <div class="map" bind:clientWidth={w} bind:clientHeight={h}>
     <canvas bind:this={canvas} tabindex="0" aria-label="World map. Pan with arrow keys and zoom with plus and minus."
       onkeydown={keydown}></canvas>
     {#if failed}
@@ -152,34 +171,8 @@
     {:else if !atlas}
       <span class="status" role="status">Loading map…</span>
     {:else}
-      <svg class="lines" aria-hidden="true">
-        {#each pins as pin}
-          <line x1={pin.x} y1={pin.y} x2={pin.x + pin.dx} y2={pin.y + pin.dy} stroke="#da5229" stroke-width="2"/>
-        {/each}
-      </svg>
       {#each pins as pin (pin.entries[0].id)}
-        {const first = $derived(pin.entries[0])}
-        {const cover = $derived(pin.entries.find(e => e.photos.length))}
-        {const count = $derived(pin.entries.length)}
-        {const active = $derived(pin.entries.some(e => e.id === hovered))}
-        <div class={['pin', { active }]} style:left="{pin.x}px" style:top="{pin.y}px">
-          <button class="dot" tabindex="-1" aria-hidden="true" onclick={() => choose(pin)}></button>
-          <button class="snapshot" style:left="{pin.dx}px" style:top="{pin.dy}px"
-            style:--angle="{first.location.name.length % 2 ? 4 : -5}deg"
-            tabindex={pin.x < 0 || pin.y < 0 || pin.x > w || pin.y > h ? -1 : 0}
-            aria-label={count === 1 ? `Open ${first.heading} in ${first.location.name}` : `Explore ${count} entries near ${first.location.name}`}
-            onpointerenter={() => hovered = first.id} onpointerleave={() => hovered = undefined}
-            onfocus={() => hovered = first.id} onblur={() => hovered = undefined}
-            onclick={() => choose(pin)}>
-            {#if cover}
-              <img src={photoUrl(cover.photos[0])} alt="" draggable="false"/>
-            {:else}
-              <svg viewBox="0 0 170 112"><use href="/trail.svg#peaks"/></svg>
-            {/if}
-            <span>{first.location.name}</span>
-            {#if count > 1}<b>{count}</b>{/if}
-          </button>
-        </div>
+        <MapMarker {pin} {box} {w} {h} {choose} bind:preview highlighted={pin.entries.some(e => e.id === hovered)}/>
       {/each}
     {/if}
     <div class="toolbar float">
@@ -232,6 +225,14 @@
         {/if}
       </div>
     </div>
+    {#if !showShelf}
+      <button class="summary float" aria-label="Show map entries" aria-expanded="false" onclick={() => expanded = true}>
+        <MapPin size={17}/>
+        {mapped.length} {mapped.length === 1 ? 'entry' : 'entries'}
+        {#if countries}<span>·</span><span>{countries} {countries === 1 ? 'country' : 'countries'}</span>{/if}
+        <ChevronUp size={16}/>
+      </button>
+    {/if}
     <div class="zoom">
       {#if mapped.length}
         <button class="tool float" title="Fit entries" aria-label="Fit entries on map" onclick={() => reset()}>
@@ -245,6 +246,7 @@
     </div>
   </div>
 
+  {#if showShelf}
   <section class="shelf" aria-label="Map entries">
     <div class="heading">
       {#if selected.length}
@@ -265,11 +267,17 @@
           <button class="icon" aria-label="Next entries" disabled={!moreRight} onclick={() => scroll(1)}><ChevronRight size={17}/></button>
         </div>
       {/if}
+      {#if mapped.length}
+        <button class="collapse icon" aria-label="Hide map entries" aria-expanded="true"
+          onclick={() => { expanded = false; selection = []; hovered = undefined; }}>
+          <ChevronDown size={20}/>
+        </button>
+      {/if}
     </div>
     {#if cards.length}
       <div class="strip" bind:this={strip} onscroll={scrollState}>
         {#each cards as entry (entry.id)}
-          <button id="mapped-{entry.id}" class={['card', { current: hovered === entry.id }]}
+          <button id="mapped-{entry.id}" class={['card', { current: preview === entry.id || hovered === entry.id }]}
             onclick={() => read(entry)}
             onpointerenter={() => hovered = entry.id} onpointerleave={() => hovered = undefined}
             onfocus={() => hovered = entry.id} onblur={() => hovered = undefined}>
@@ -300,6 +308,7 @@
       </div>
     {/if}
   </section>
+  {/if}
 </div>
 
 {#if unplacedOpen}
@@ -327,48 +336,13 @@
     flex: 1; position: relative; overflow: clip; isolation: isolate;
     background: #e8ebdd; user-select: none;
   }
-  canvas, .lines { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+  canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
   canvas { touch-action: none; cursor: grab; outline-offset: -3px; }
   canvas:active { cursor: grabbing; }
-  .lines { pointer-events: none; fill: none; stroke-linecap: round; }
   .status {
     position: absolute; left: 50%; top: 50%; translate: -50% -50%;
     font-weight: 500; font-size: 15px; color: var(--muted);
   }
-  .pin { position: absolute; pointer-events: none; z-index: 1; }
-  .dot {
-    pointer-events: auto;
-    width: 16px; height: 16px; position: absolute; translate: -50% -50%;
-    border-radius: 50%; background: var(--accent); border: 3px solid white;
-    box-shadow: 0 0 0 1.5px #db5e35, 0 2px 6px #55230d59;
-  }
-  .snapshot {
-    width: var(--size); height: var(--size); position: absolute; translate: -50% -50%;
-    transform: rotate(var(--angle)); flex-direction: column; gap: 0;
-    background: #fffefa; border-radius: 10px; padding: 5px 5px 0; pointer-events: auto;
-    box-shadow: 0 5px 12px #39311e30, 0 1px 3px #39311e42, inset 0 0 0 1px #4535180a;
-    transition: transform .22s cubic-bezier(.15,.7,.25,1.3), box-shadow .22s;
-  }
-  .snapshot img, .snapshot svg {
-    pointer-events: none; border-radius: 6px; width: 100%; height: 73%;
-    object-fit: cover; background: #f5f2e7; fill: none;
-  }
-  .snapshot span {
-    width: 100%; flex: 1; align-content: center; font-size: clamp(11px, calc(var(--size) * .14), 14px);
-    font-weight: 640; letter-spacing: -.025em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .snapshot b {
-    position: absolute; top: -9px; right: -9px; transform: rotate(calc(-1 * var(--angle)));
-    background: var(--accent); color: white; font-size: 12px; line-height: 22px;
-    min-width: 26px; padding: 0 4px; border-radius: 25px; border: 2px solid white;
-    box-shadow: 0 1px 4px #73341b38;
-  }
-  .pin.active { z-index: 2; }
-  .pin.active .snapshot {
-    transform: rotate(0) scale(1.13) translateY(-4px);
-    box-shadow: 0 7px 17px #44341d38, 0 1px 3px #39311e42, 0 0 0 2px var(--accent);
-  }
-  .pin.active .dot { box-shadow: 0 0 0 2px var(--accent), 0 0 0 9px #ed623236; }
   .toolbar, .bottom, .zoom {
     position: absolute; z-index: 3; display: flex; align-items: center; gap: 10px;
   }
@@ -395,6 +369,17 @@
   }
   .bottom { bottom: var(--gap); left: var(--gap); }
   .world { min-height: 41px; font-size: 13px; }
+  .summary {
+    position: absolute; z-index: 3; bottom: var(--gap); left: 50%; translate: -50% 0;
+    min-height: 45px; border-radius: 30px; gap: 9px; padding: 0 18px;
+    font-size: 14px; font-weight: 600; white-space: nowrap;
+    box-shadow: 0 3px 6px #38271112, 0 6px 20px #38271115;
+  }
+  .summary:hover { transform: translateY(-2px); background: white; }
+  .summary :global(svg:first-child) { color: var(--accent); }
+  .summary :global(svg:last-child) { margin-left: 4px; }
+  .summary span { color: var(--muted); font-weight: 500; }
+  .collapse { width: 32px; height: 32px; }
   .info { position: relative; }
   .about { color: #565845; width: 26px; height: 26px; background: #fffefa9e; border-radius: 50%; }
   .info .menu { top: auto; bottom: calc(100% + 15px); left: 0; font-size: 13px; width: 245px; padding: 16px; }
@@ -475,12 +460,18 @@
     .unplaced span { display: none; }
     .arrows { gap: 5px; }
     .arrows .icon { width: 30px; height: 30px; }
-    .snapshot { padding: 4px 4px 0; border-radius: 8px; }
-    .dot { width: 12px; height: 12px; border-width: 2px; }
+    .world { width: 40px; font-size: 0; gap: 0; }
+    .summary { font-size: 13px; padding: 0 14px; gap: 6px; min-height: 41px; }
+    .summary span { display: none; }
+    .info .menu { left: -48px; }
+  }
+  @media (max-width: 420px) {
+    .arrows { display: none; }
+    .unplaced:has(+ .arrows) { padding: 0; border: 0; }
   }
   @media (max-width: 370px) {
     .compass { display: none; }
-    .arrows { display: none; }
+    .bottom { gap: 4px; }
   }
   @media (max-height: 530px) {
     .compass, .heading h2, .count { display: none; }

@@ -1,5 +1,5 @@
 import type { ZoomTransform } from 'd3-zoom';
-import { project, type Pin } from './layout';
+import { project, type Pin, type PreviewBox } from './layout';
 
 type Shape = [left: number, top: number, right: number, bottom: number, path: string];
 type Label = [name: string, lng: number, lat: number, rank: number];
@@ -33,7 +33,7 @@ const paths = new WeakMap<Shape, Path2D>();
 const tiles = new Map<string, HTMLImageElement>();
 
 export function paint(canvas: HTMLCanvasElement, { world, relief, peaks, grove }: Atlas, t: ZoomTransform,
-  w: number, h: number, pins: Pin[], size: number, redraw: () => void) {
+  w: number, h: number, pins: Pin[], box: PreviewBox | undefined, redraw: () => void) {
   const ctx = canvas.getContext('2d')!;
   const ratio = Math.min(devicePixelRatio, 2);
   if (canvas.width !== Math.round(w * ratio)) canvas.width = Math.round(w * ratio);
@@ -112,14 +112,37 @@ export function paint(canvas: HTMLCanvasElement, { world, relief, peaks, grove }
   ctx.fill(visible(world.lakes));
   ctx.restore();
 
-  // The text stays crisp while zooming. Reserve room for photos before
-  // placing country names, then choose cities in order of prominence.
-  const occupied = pins.flatMap(p => [[p.x + p.dx, p.y + p.dy, size * .56, size * .56], [p.x, p.y, 13, 13]]);
+  // Give visited places priority over the general atlas labels.
+  const occupied = pins.map(p => [p.x, p.y, 19, 19]);
+  if (box) occupied.push([box.x + box.width / 2, box.y + box.height / 2, box.width / 2 + 9, box.height / 2 + 6]);
   occupied.push([140, 40, 155, 39], [w - 60, 65, 50, 57], [w - 44, h - 92, 40, 94], [93, h - 43, 102, 36]);
+  occupied.push([w / 2, h - 43, w < 590 ? 80 : 135, 37]);
   const overlaps = (x: number, y: number, width: number, height: number) =>
     occupied.some(([a, b, rx, ry]) => Math.abs(x - a) < rx + width && Math.abs(y - b) < ry + height);
-  ctx.font = 'italic 16px Georgia, serif';
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.letterSpacing = '0px';
+  ctx.font = `680 ${w < 650 ? 13 : 15}px "DM Sans Variable", sans-serif`;
+  ctx.strokeStyle = '#fffdf1e8';
+  ctx.lineWidth = 4;
+  ctx.fillStyle = '#43372b';
+  for (const { x, y, entries } of pins) {
+    const place = entries[0].location;
+    if (x < 0 || x > w || y < 0 || y > h || !place.country || (entries.length > 1 && level < 4.5)) continue;
+    const text = place.name;
+    const half = ctx.measureText(text).width / 2;
+    const gap = entries.length === 1 ? 17 : 24;
+    const anchors = [[x + gap + half, y], [x - gap - half, y], [x, y - gap - 7], [x, y + gap + 7]];
+    const anchor = anchors.find(([cx, cy]) => cx - half > 4 && cx + half < w - 4
+      && cy > 12 && cy < h - 12 && !overlaps(cx, cy, half - 3, 5));
+    if (!anchor) continue;
+    const [cx, cy] = anchor;
+    occupied.push([cx, cy, half + 10, 13]);
+    ctx.strokeText(text, cx, cy);
+    ctx.fillText(text, cx, cy);
+  }
+  ctx.font = 'italic 16px Georgia, serif';
   ctx.fillStyle = '#527e83';
   ctx.letterSpacing = '2px';
   if (level < 4.5) {
@@ -138,9 +161,6 @@ export function paint(canvas: HTMLCanvasElement, { world, relief, peaks, grove }
     ctx.font = country ? `500 ${font}px "Newsreader Variable", Georgia, serif`
       : `500 ${font}px "DM Sans Variable", sans-serif`;
     ctx.letterSpacing = country ? '2.5px' : '0px';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
     ctx.strokeStyle = '#faf8eaba';
     ctx.lineWidth = 3;
     for (const [name, lng, lat, rank] of labels) {

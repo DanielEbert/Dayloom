@@ -1,227 +1,227 @@
-import os
 import re
-import sqlite3
+from contextlib import asynccontextmanager
 from datetime import date
 from io import BytesIO
-from pathlib import Path
+from typing import Annotated
 
-from flask import Flask, Response, abort, g, request
+import uvicorn
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from werkzeug.exceptions import HTTPException
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
+from starlette.datastructures import FormData, UploadFile
+from starlette.exceptions import HTTPException
 
+from database import DATABASE, HERE, Entry, EntryTag, Photo, init_db, make_engine, write_session
 from places import search
 
-HERE = Path(__file__).resolve().parent
-app = Flask(__name__, static_folder=HERE.parent / "build", static_url_path="")
-app.config.update(
-    DATABASE=os.getenv("DIARY_DB", HERE / "diary.sqlite3"),
-    MAX_CONTENT_LENGTH=64 * 1024 * 1024,
-)
+MAX_CONTENT_LENGTH = 64 * 1024 * 1024
 
 
-def connection():
-    if "db" not in g:
-        g.db = sqlite3.connect(app.config["DATABASE"])
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
-    return g.db
-
-
-@app.teardown_appcontext
-def disconnect(error):
-    if db := g.pop("db", None):
-        db.close()
-
-
-def init_db():
-    with app.app_context(), connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
-            return
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS entries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT NOT NULL,
-                time TEXT NOT NULL,
-                heading TEXT NOT NULL,
-                body TEXT NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS photos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL,
-                data BLOB NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS entry_tags (
-                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                PRIMARY KEY (entry_id, position)
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS entry_locations (
-                entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                name TEXT NOT NULL, country TEXT NOT NULL,
-                lat REAL NOT NULL CHECK(lat BETWEEN -90 AND 90),
-                lng REAL NOT NULL CHECK(lng BETWEEN -180 AND 180)
-            )
-        """)
-        db.execute("PRAGMA user_version = 3")
-
-
-@app.get("/")
-def home():
-    return app.send_static_file("index.html")
-
-
-@app.before_request
-def check_origin():
+async def check_origin(request: Request):
     if request.method in {"POST", "PUT", "DELETE"} and request.headers.get("X-Daybook") != "1":
-        abort(403)
+        raise HTTPException(403)
 
 
-@app.errorhandler(HTTPException)
-def error_response(error):
-    return {"error": error.description}, error.code
+api = APIRouter(prefix="/api", dependencies=[Depends(check_origin)])
 
 
-@app.get("/api/entries")
-def entries():
-    db = connection()
-    result = {
-        row["id"]: dict(row, photos=[], tags=[], location=None)
-        for row in db.execute("SELECT * FROM entries ORDER BY date DESC, time DESC, id DESC")
-    }
-    for photo in db.execute("SELECT id, entry_id FROM photos ORDER BY position"):
-        result[photo["entry_id"]]["photos"].append(photo["id"])
-    for tag in db.execute("SELECT entry_id, name FROM entry_tags ORDER BY entry_id, position"):
-        result[tag["entry_id"]]["tags"].append(tag["name"])
-    for row in db.execute("SELECT * FROM entry_locations WHERE lat IS NOT NULL AND lng IS NOT NULL"):
-        place = dict(row)
-        entry_id = place.pop("entry_id")
-        result[entry_id]["location"] = place
-    return list(result.values())
+@api.get("/entries")
+def entries(request: Request):
+    query = (
+        select(Entry)
+        .options(selectinload(Entry.photos), selectinload(Entry.tags))
+        .order_by(Entry.date.desc(), Entry.time.desc(), Entry.id.desc())
+    )
+    with Session(request.app.state.engine) as db:
+        return [
+            {
+                "id": entry.id, "date": entry.date, "time": entry.time,
+                "heading": entry.heading, "body": entry.body,
+                "photos": [photo.id for photo in entry.photos],
+                "tags": [tag.name for tag in entry.tags],
+                "location": None if entry.location is None else {
+                    "name": entry.location, "country": entry.country, "lat": entry.lat, "lng": entry.lng,
+                },
+            }
+            for entry in db.scalars(query)
+        ]
 
 
-@app.get("/api/places")
-def places():
-    return search(request.args.get("q", "")[:120])
+@api.get("/places")
+def places(q: str = ""):
+    return search(q[:120])
 
 
-@app.get("/api/photos/<int:photo_id>")
-def photo(photo_id):
-    row = connection().execute("SELECT data FROM photos WHERE id = ?", (photo_id,)).fetchone()
-    if not row:
-        abort(404)
-    return Response(row["data"], mimetype="image/webp", headers={
+@api.get("/photos/{photo_id:int}")
+def photo(request: Request, photo_id: int):
+    with Session(request.app.state.engine) as db:
+        data = db.scalar(select(Photo.data).where(Photo.id == photo_id))
+    if data is None:
+        raise HTTPException(404)
+    return Response(data, media_type="image/webp", headers={
         "Cache-Control": "private, max-age=3600",
         "Cross-Origin-Resource-Policy": "same-origin",
     })
 
 
-def photo_data(upload):
+async def entry_form(request: Request):
+    # Enforce the total limit even for chunked uploads without Content-Length.
+    remaining = MAX_CONTENT_LENGTH
+    if int(request.headers.get("content-length", 0)) > remaining:
+        raise HTTPException(413)
+
+    async def receive():
+        nonlocal remaining
+        message = await request.receive()
+        remaining -= len(message.get("body", b""))
+        if remaining < 0:
+            raise HTTPException(413)
+        return message
+
+    async with Request(request.scope, receive).form(max_part_size=MAX_CONTENT_LENGTH) as form:
+        yield form
+
+
+EntryForm = Annotated[FormData, Depends(entry_form)]
+
+
+def photo_data(upload: UploadFile):
     try:
-        with Image.open(upload, formats=["JPEG", "PNG", "WEBP"]) as image:
+        with Image.open(upload.file, formats=["JPEG", "PNG", "WEBP"]) as image:
             if image.width * image.height > 50_000_000:
-                abort(400, "Please choose a photo under 50 megapixels.")
+                raise HTTPException(400, "Please choose a photo under 50 megapixels.")
             image.thumbnail((2400, 2400))
             result = BytesIO()
             ImageOps.exif_transpose(image).save(result, "WEBP", quality=87)
             return result.getvalue()
     except (OSError, ValueError, Image.DecompressionBombError):
-        abort(400, "Couldn’t open a photo. Choose a valid JPEG, PNG or WebP file.")
+        raise HTTPException(400, "Couldn’t open a photo. Choose a valid JPEG, PNG or WebP file.")
 
 
-def entry_fields():
+def entry_fields(form: FormData):
     day, time, heading, body = (
-        request.form.get(name, "").strip() for name in ("date", "time", "heading", "body")
+        form.get(name, "").strip() for name in ("date", "time", "heading", "body")
     )
     if not re.fullmatch(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?", day):
-        abort(400, "Please enter a year, month or day.")
+        raise HTTPException(400, "Please enter a year, month or day.")
     try:
         date.fromisoformat(day + "-01" * (2 - day.count("-")))
     except ValueError:
-        abort(400, "Please check your date.")
+        raise HTTPException(400, "Please check your date.")
     if time and (len(day) != 10 or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", time)):
-        abort(400, "A time needs a specific day and a valid hour and minute.")
+        raise HTTPException(400, "A time needs a specific day and a valid hour and minute.")
     if not heading or len(heading) > 160:
-        abort(400, "Give the entry a heading of up to 160 characters.")
+        raise HTTPException(400, "Give the entry a heading of up to 160 characters.")
     return day, time, heading, body.replace("\r\n", "\n")
 
 
-@app.post("/api/entries")
-@app.put("/api/entries/<int:entry_id>")
-def save(entry_id=None):
-    fields = entry_fields()
+def location_fields(form: FormData):
+    name = form["location"].strip()
+    if not name:
+        return None, None, None, None
+    country = form.get("country", "").strip()
+    try:
+        lat, lng = float(form["lat"]), float(form["lng"])
+    except (KeyError, ValueError):
+        raise HTTPException(400, "Please choose a valid location.")
+    if len(name) > 120 or len(country) > 100 or not -90 <= lat <= 90 or not -180 <= lng <= 180:
+        raise HTTPException(400, "Please choose a valid location.")
+    return name, country, lat, lng
+
+
+@api.post("/entries")
+def create(request: Request, form: EntryForm):
+    return save(request, form)
+
+
+@api.put("/entries/{entry_id:int}")
+def update(request: Request, form: EntryForm, entry_id: int):
+    return save(request, form, entry_id)
+
+
+def save(request: Request, data: FormData, entry_id: int | None = None):
+    form = FormData((k, v) for k, v in data.multi_items() if isinstance(v, str))
+    fields = entry_fields(form)
     tags = {}
-    for value in request.form.getlist("tags"):
+    for value in form.getlist("tags"):
         name = " ".join(value.split())
         if len(name) > 50:
-            abort(400, "Keep each tag to 50 characters or fewer.")
+            raise HTTPException(400, "Keep each tag to 50 characters or fewer.")
         if name:
             tags.setdefault(name.lower(), name)
+
     # Each position is an existing photo ID or a new file in the multipart form.
-    order = request.form.getlist("photos")
-    new = {key: photo_data(request.files[key]) for key in order if key in request.files}
-    with connection() as db:
+    order = form.getlist("photos")
+    new = {key: photo_data(file) for key in order if isinstance(file := data.get(key), UploadFile)}
+    with write_session(request.app.state.engine) as db:
         if entry_id is None:
-            entry_id = db.execute(
-                "INSERT INTO entries (date, time, heading, body) VALUES (?, ?, ?, ?)", fields
-            ).lastrowid
-        elif not db.execute(
-            "UPDATE entries SET date=?, time=?, heading=?, body=? WHERE id=?", (*fields, entry_id)
-        ).rowcount:
-            abort(404, "This entry no longer exists.")
-        if "location" in request.form:
-            name = request.form["location"].strip()
-            if name:
-                country = request.form.get("country", "").strip()
-                lat = request.form.get("lat", type=float)
-                lng = request.form.get("lng", type=float)
-                if (len(name) > 120 or len(country) > 100 or lat is None or lng is None
-                        or not -90 <= lat <= 90 or not -180 <= lng <= 180):
-                    abort(400, "Please choose a valid location.")
-                db.execute("""
-                    INSERT OR REPLACE INTO entry_locations (entry_id, name, country, lat, lng)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (entry_id, name, country, lat, lng))
-            else:
-                db.execute("DELETE FROM entry_locations WHERE entry_id=?", (entry_id,))
+            entry = Entry()
+            db.add(entry)
+        else:
+            entry = db.get(Entry, entry_id)
+            if entry is None:
+                raise HTTPException(404, "This entry no longer exists.")
+        entry.date, entry.time, entry.heading, entry.body = fields
+        if "location" in form:
+            entry.location, entry.country, entry.lat, entry.lng = location_fields(form)
+
         if tags:
             # Reuse the spelling already displayed elsewhere in the diary.
-            for (name,) in db.execute("SELECT DISTINCT name FROM entry_tags"):
+            for name in db.scalars(select(EntryTag.name).distinct()):
                 if name.lower() in tags:
                     tags[name.lower()] = name
-        db.execute("DELETE FROM entry_tags WHERE entry_id=?", (entry_id,))
-        db.executemany("INSERT INTO entry_tags (entry_id, position, name) VALUES (?, ?, ?)",
-                       [(entry_id, i, name) for i, name in enumerate(tags.values())])
-        old = {str(r[0]) for r in db.execute("SELECT id FROM photos WHERE entry_id=?", (entry_id,))}
+        entry.tags = [EntryTag(position=i, name=name) for i, name in enumerate(tags.values())]
+
+        old = {str(photo.id): photo for photo in entry.photos}
+        photos = []
         for position, key in enumerate(order):
             if key in new:
-                db.execute("INSERT INTO photos (entry_id, position, data) VALUES (?, ?, ?)",
-                           (entry_id, position, new.pop(key)))
+                item = Photo(data=new.pop(key))
             elif key in old:
-                db.execute("UPDATE photos SET position=? WHERE id=?", (position, key))
-                old.remove(key)
+                item = old.pop(key)
             else:
-                abort(400, "The photo list has changed. Reopen this entry and try again.")
-        db.executemany("DELETE FROM photos WHERE id=?", [(key,) for key in old])
-    return {"id": entry_id}
+                raise HTTPException(400, "The photo list has changed. Reopen this entry and try again.")
+            item.position = position
+            photos.append(item)
+        entry.photos = photos
+        db.flush()
+        return {"id": entry.id}
 
 
-@app.delete("/api/entries/<int:entry_id>")
-def delete(entry_id):
-    with connection() as db:
-        if not db.execute("DELETE FROM entries WHERE id=?", (entry_id,)).rowcount:
-            abort(404, "This entry no longer exists.")
-    return "", 204
+@api.delete("/entries/{entry_id:int}", status_code=204)
+def remove(request: Request, entry_id: int):
+    with write_session(request.app.state.engine) as db:
+        if not db.execute(delete(Entry).where(Entry.id == entry_id)).rowcount:
+            raise HTTPException(404, "This entry no longer exists.")
 
+
+def create_app(database=DATABASE):
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.engine = make_engine(database)
+        try:
+            init_db(app.state.engine)
+            yield
+        finally:
+            app.state.engine.dispose()
+
+    app = FastAPI(title="Daybook", lifespan=lifespan)
+
+    @app.exception_handler(HTTPException)
+    async def error_response(request, error):
+        return JSONResponse({"error": error.detail}, status_code=error.status_code, headers=error.headers)
+
+    app.include_router(api)
+    build = HERE.parent / "build"
+    if build.is_dir():
+        app.mount("/", StaticFiles(directory=build, html=True))
+    return app
+
+
+app = create_app()
 
 if __name__ == "__main__":
-    init_db()
-    app.run(host="127.0.0.1", port=43872)
+    uvicorn.run(app, host="127.0.0.1", port=43872)
