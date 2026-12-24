@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 38" fill="#ec5a32">
+  <path d="M22 30a10 10 0 0 0-20 0Z" transform="translate(10 -5)"/>
+  <g stroke="#ec5a32" stroke-width="2.6" stroke-linecap="round">
+    <path d="M22 3v7m-8.3-5.3L16.3 11M6.9 9.5l4.8 4.9m-9.2 2.2 6.4 2.6M30.3 4.7 27.7 11m9.4-1.5-4.8 4.9m9.2 2.2-6.4 2.6M2 25h40M7 30h30m-23 5h16"/>
+  </g>
+</svg>

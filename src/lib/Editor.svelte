@@ -1,0 +1,239 @@
+<script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import { ImagePlus, Plus, X } from '@lucide/svelte';
+  import Dialog from './Dialog.svelte';
+  import { api, message, periodOf, periods, photoUrl, today, type Entry } from './diary';
+
+  let { entry, close, saved }: {
+    entry?: Entry;
+    close: () => void;
+    saved: (id: number, isEdit: boolean) => void;
+  } = $props();
+
+  type DraftPhoto = { url: string; id?: number; file?: File };
+  const initial = untrack(() => entry);
+  const when = initial?.date ?? today();
+  const months = Array.from({ length: 12 }, (_, i) =>
+    new Date(2000, i, 1).toLocaleDateString('en-US', { month: 'long' })
+  );
+  let period = $state(periodOf(when));
+  let day = $state(when + '-01'.repeat(3 - when.split('-').length));
+  let time = $state(initial?.time ?? '');
+  let heading = $state(initial?.heading ?? '');
+  let body = $state(initial?.body ?? '');
+  let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({ id, url: photoUrl(id) })) ?? []);
+  let picker = $state<HTMLInputElement>();
+  let busy = $state(false);
+  let error = $state('');
+  let dragging = $state(false);
+  let discarding = $state(false);
+  const date = $derived(day.slice(0, period === 'Day' ? 10 : period === 'Month' ? 7 : 4));
+  const changed = $derived(date !== when || (period === 'Day' && time !== (initial?.time ?? '')) ||
+    heading !== (initial?.heading ?? '') || body !== (initial?.body ?? '') ||
+    photos.length !== (initial?.photos.length ?? 0) || photos.some((p, i) => p.id !== initial?.photos[i]));
+
+  function changeYear(year: string) {
+    day = year.padStart(4, '0') + (day.slice(4, 7) || '-01') + '-01';
+  }
+  function add(files: FileList | null) {
+    if (!files) return;
+    error = '';
+    for (const file of files) {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        error = 'Some files were skipped. Choose JPEG, PNG or WebP photos.';
+        continue;
+      }
+      photos.push({ file, url: URL.createObjectURL(file) });
+    }
+    if (picker) picker.value = '';
+  }
+  function dropPhoto(i: number) {
+    const [item] = photos.splice(i, 1);
+    if (item.file) URL.revokeObjectURL(item.url);
+  }
+  onDestroy(() => {
+    for (const item of photos) if (item.file) URL.revokeObjectURL(item.url);
+  });
+  function cancel() {
+    if (busy) return;
+    if (changed) discarding = !discarding;
+    else close();
+  }
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (busy || discarding) return;
+    error = '';
+    if (!heading.trim()) {
+      error = 'Give your entry a heading.';
+      return;
+    }
+    if (photos.reduce((sum, photo) => sum + (photo.file?.size ?? 0), 0) > 63 * 1024 * 1024) {
+      error = 'Choose less than 63 MB of new photos per save.';
+      return;
+    }
+    const form = new FormData();
+    form.set('date', date);
+    form.set('time', period === 'Day' ? time : '');
+    form.set('heading', heading);
+    form.set('body', body);
+    photos.forEach((photo, i) => {
+      const key = photo.file ? `new-${i}` : String(photo.id);
+      form.append('photos', key);
+      if (photo.file) form.append(key, photo.file);
+    });
+    busy = true;
+    try {
+      const result = await api<{ id: number }>(
+        `/api/entries${initial ? '/' + initial.id : ''}`, initial ? 'PUT' : 'POST', form
+      );
+      saved(result.id, !!initial);
+    } catch (e) {
+      error = message(e);
+      busy = false;
+    }
+  }
+</script>
+
+<Dialog label={initial ? 'Edit entry' : 'New entry'} close={cancel} width="700px" focus="#heading">
+  {#if discarding}
+    <div class="discard">
+      <h2>Discard changes?</h2>
+      <p>Your unsaved changes will be lost.</p>
+      <footer>
+        <button class="secondary" onclick={cancel}>Keep writing</button>
+        <button class="danger" onclick={close}>Discard</button>
+      </footer>
+    </div>
+  {:else}
+    <form onsubmit={submit}>
+      <div class="top">
+        <h2>{initial ? 'Edit entry' : 'New entry'}</h2>
+        <button class="icon" aria-label="Close editor" type="button" onclick={cancel}><X size={21}/></button>
+      </div>
+      <fieldset disabled={busy}>
+        <div class="date-row">
+          <div class="segment">
+            {#each periods as option}
+              <button type="button" aria-pressed={option === period} onclick={() => {
+                if (!day) day = today();
+                period = option;
+              }}>{option}</button>
+            {/each}
+          </div>
+          {#if period === 'Day'}
+            <input aria-label="Date" type="date" required min="0001-01-01" max="9999-12-31" bind:value={day} />
+            <label>
+              <span>Time</span>
+              <input aria-label="Time (optional)" title="Optional time" type="time" bind:value={time} />
+            </label>
+          {:else}
+            {#if period === 'Month'}
+              <select aria-label="Month" value={day.slice(5, 7)}
+                onchange={e => day = day.slice(0, 4) + '-' + e.currentTarget.value + '-01'}>
+                {#each months as month, i}
+                  <option value={String(i + 1).padStart(2, '0')}>{month}</option>
+                {/each}
+              </select>
+            {/if}
+            <input aria-label="Year" type="number" min="1" max="9999" required
+              value={Number(day.slice(0, 4))} oninput={e => changeYear(e.currentTarget.value)}/>
+          {/if}
+        </div>
+        <input id="heading" aria-label="Heading" placeholder="Heading" required maxlength="160" bind:value={heading}/>
+        <textarea aria-label="Body" placeholder="What would you like to remember?" bind:value={body}
+          maxlength="100000" rows="5"></textarea>
+        <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple
+          bind:this={picker} onchange={e => add(e.currentTarget.files)} />
+        {#if photos.length}
+          <div class="caption">Photos <span>Choose a photo to make it the cover</span></div>
+        {/if}
+        <div class={['photos', { dragging }]}
+          role="group" aria-label="Entry photos"
+          ondragover={e => { e.preventDefault(); dragging = true; }}
+          ondragleave={() => dragging = false}
+          ondrop={e => { e.preventDefault(); dragging = false; add(e.dataTransfer?.files ?? null); }}>
+          {#each photos as photo, i (photo.url)}
+            <div class="thumb">
+              <button type="button" aria-label="Make photo {i + 1} the cover" aria-pressed={i === 0}
+                onclick={() => { photos = [photo, ...photos.filter((_, n) => n !== i)]; }}>
+                <img src={photo.url} alt="" />
+                {#if i === 0}<span>Cover</span>{/if}
+              </button>
+              <button class="remove" type="button" aria-label="Remove photo {i + 1}" onclick={() => dropPhoto(i)}>
+                <X size={14}/>
+              </button>
+            </div>
+          {/each}
+          <button type="button" class={['upload', { small: photos.length > 0 }]}
+            aria-label="Add photos" onclick={() => picker?.click()}>
+            {#if photos.length}<Plus size={23}/>{:else}
+              <ImagePlus size={22} strokeWidth={1.7}/>
+              <span>Add photos <small>or drop them here</small></span>
+            {/if}
+          </button>
+        </div>
+        {#if error}<p role="alert" class="error">{error}</p>{/if}
+      </fieldset>
+      <footer>
+        <button class="secondary" type="button" disabled={busy} onclick={cancel}>Cancel</button>
+        <button class="primary" type="submit" disabled={busy}>
+          {busy ? 'Saving…' : initial ? 'Save changes' : 'Save entry'}
+        </button>
+      </footer>
+    </form>
+  {/if}
+</Dialog>
+
+<style>
+  form, .discard { padding: 31px 35px 26px; }
+  .top, footer, .caption { display: flex; align-items: center; justify-content: space-between; }
+  .top { margin-bottom: 24px; }
+  .top .icon { background: var(--faint); }
+  h2 { font-size: 34px; padding-top: 6px; }
+  fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
+  .date-row, .date-row label { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .date-row { padding-bottom: 23px; border-bottom: 1px solid var(--rule); }
+  .date-row label { gap: 7px; color: var(--muted); font-size: 13px; }
+  .segment button { min-width: 60px; height: 32px; }
+  .date-row input, select {
+    color: var(--ink); font-size: 14px; padding: 0 11px; height: 40px;
+    border: 1px solid var(--rule); border-radius: 10px; background: white;
+  }
+  input[type=number] { width: 96px; }
+  input:focus-visible, select:focus-visible { outline: 2px solid #ec5a3266; }
+  #heading, textarea { width: 100%; outline: 0; display: block; }
+  #heading { font: 500 37px/1.35 var(--serif); letter-spacing: -.03em; margin: 24px 0 9px; }
+  textarea { font-size: 16px; line-height: 1.65; resize: vertical; min-height: 100px; }
+  ::placeholder { color: #a6a199; }
+  .caption { margin-top: 16px; font-size: 14px; font-weight: 600; }
+  .caption span { font-size: 12px; color: var(--muted); font-weight: 400; }
+  .photos { display: flex; gap: 14px; flex-wrap: wrap; padding: 13px 0; border-radius: 12px; }
+  .photos.dragging, .upload:hover { background: var(--faint); }
+  .upload {
+    width: 100%; border: 1px dashed #c9c4ba; border-radius: 12px;
+    height: 86px; background: #f9f8f4; font-weight: 600; font-size: 14px;
+  }
+  .upload small { color: var(--muted); font-weight: 400; font-size: 14px; }
+  .thumb, .small { width: 93px; height: 78px; position: relative; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; }
+  .thumb button:first-child { width: 100%; height: 100%; border-radius: 9px; }
+  .thumb span, .remove { position: absolute; background: #24231fdf; color: white; }
+  .thumb span { bottom: 4px; left: 5px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+  .remove { top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid white; }
+  footer { margin-top: 16px; gap: 10px; justify-content: flex-end; }
+  .discard p { color: var(--muted); margin: 8px 0 26px; }
+  @media (max-width: 700px) {
+    form, .discard { padding: 22px 18px; }
+    .segment { width: 100%; }
+    .segment button { flex: 1; }
+    .date-row { gap: 10px; }
+    .date-row input { padding: 0 7px; }
+    .date-row label span, .upload small { display: none; }
+    #heading { font-size: 31px; }
+    .thumb, .small { width: 76px; height: 65px; }
+    .caption span { font-size: 11px; }
+    .upload { height: 65px; }
+    textarea { height: 115px; }
+  }
+</style>
