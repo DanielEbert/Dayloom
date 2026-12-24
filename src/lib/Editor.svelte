@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { ImagePlus, Plus, X } from '@lucide/svelte';
+  import { ImagePlus, Paintbrush, Plus, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
   import PhotoStage from './PhotoStage.svelte';
   import TagEditor from './TagEditor.svelte';
@@ -15,7 +15,7 @@
     saved: (id: number, isEdit: boolean) => void;
   } = $props();
 
-  type DraftPhoto = { url: string; id?: number; file?: File };
+  type DraftPhoto = { url: string; id?: number; file?: File; ai?: boolean };
   const initial = untrack(() => entry);
   const when = initial?.date ?? today();
   const months = Array.from({ length: 12 }, (_, i) =>
@@ -31,9 +31,10 @@
   let place = $state.raw<Place | null>(initial?.location ?? null);
   let locationQuery = $state('');
   const moved = $derived(place !== (initial?.location ?? null));
-  let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({ id, url: photoUrl(id) })) ?? []);
+  let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({ id, url: photoUrl(id), ai: initial.ai_photos.includes(id) })) ?? []);
   let picker = $state<HTMLInputElement>();
   let busy = $state(false);
+  let drawing = $state(false);
   let error = $state('');
   let dragging = $state(false);
   let discarding = $state(false);
@@ -82,9 +83,52 @@
     else close();
   }
 
+  function draft(photos: DraftPhoto[]) {
+    const form = new FormData();
+    form.set('date', date);
+    form.set('time', period === 'Day' ? time : '');
+    form.set('heading', heading);
+    form.set('body', body);
+    for (const tag of tags) form.append('tags', tag);
+    photos.forEach((photo, i) => {
+      const key = photo.file ? `new-${i}` : String(photo.id);
+      form.append('photos', key);
+      if (photo.file) form.append(key, photo.file);
+      if (photo.ai) form.append('ai', key);
+    });
+    return form;
+  }
+  function draftWithPlace(photos: DraftPhoto[]) {
+    const form = draft(photos);
+    if (place) {
+      form.set('location', place.name);
+      form.set('country', place.country);
+    }
+    return form;
+  }
+  async function illustrate() {
+    if (drawing) return;
+    drawing = true;
+    error = '';
+    try {
+      const image = await api<Blob>('/api/images/generate', 'POST', draftWithPlace([]));
+      const file = new File([image], 'illustration.png', { type: image.type });
+      photos.push({ file, url: URL.createObjectURL(file), ai: true });
+    } catch (e) {
+      error = message(e);
+    } finally {
+      drawing = false;
+    }
+  }
+  async function suggest() {
+    // The backend looks at the first six photos, so don't upload more. Illustrations only repeat the text.
+    const form = draftWithPlace(photos.filter(photo => !photo.ai).slice(0, 6));
+    return (await api<{ tags: string[] }>('/api/tags/suggest', 'POST', form)).tags;
+  }
+
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (busy || discarding) return;
+    if (busy || drawing || discarding) return;
     error = '';
     if (!heading.trim()) {
       error = 'Give your entry a heading.';
@@ -98,11 +142,7 @@
       error = 'Choose less than 63 MB of new photos per save.';
       return;
     }
-    const form = new FormData();
-    form.set('date', date);
-    form.set('time', period === 'Day' ? time : '');
-    form.set('heading', heading);
-    form.set('body', body);
+    const form = draft(photos);
     if (moved) {
       form.set('location', place?.name ?? '');
       if (place) {
@@ -111,13 +151,7 @@
         form.set('lng', String(place.lng));
       }
     }
-    for (const tag of tags) form.append('tags', tag);
     if (tagQuery.trim()) form.append('tags', tagQuery);
-    photos.forEach((photo, i) => {
-      const key = photo.file ? `new-${i}` : String(photo.id);
-      form.append('photos', key);
-      if (photo.file) form.append(key, photo.file);
-    });
     busy = true;
     try {
       const result = await api<{ id: number }>(
@@ -182,7 +216,8 @@
         <input id="heading" aria-label="Heading" placeholder="Heading" required maxlength="160" bind:value={heading}/>
         <textarea aria-label="Body" placeholder="What would you like to remember?" bind:value={body}
           maxlength="100000" rows="5"></textarea>
-        <TagEditor {available} bind:tags bind:query={tagQuery}/>
+        <TagEditor {available} bind:tags bind:query={tagQuery} {suggest}
+          suggestable={!!(heading.trim() || body.trim() || place || photos.some(photo => !photo.ai))}/>
         <LocationEditor bind:place bind:query={locationQuery}/>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple
           bind:this={picker} onchange={e => add(e.currentTarget.files)} />
@@ -197,6 +232,7 @@
               <button class="view" type="button" aria-label="View photo {i + 1}" onclick={() => viewing = i}>
                 <img src={photo.url} alt="" />
               </button>
+              {#if photo.ai}<span class="ai-label" title="AI-generated illustration">AI</span>{/if}
               {#if i === 0}<span class="cover">Cover</span>{:else}
                 <button class="cover" type="button" aria-label="Make photo {i + 1} the cover"
                   onclick={() => { photos = [photo, ...photos.filter((_, n) => n !== i)]; }}>Set cover</button>
@@ -213,12 +249,19 @@
               <span>Add photos <small>or drop or paste them here</small></span>
             {/if}
           </button>
+          {#if !photos.length}
+            <button type="button" class="upload" disabled={drawing || !(heading.trim() || body.trim() || place)}
+              title="Sends this draft’s text, date and location to OpenRouter" onclick={illustrate}>
+              <Paintbrush size={22} strokeWidth={1.7}/>
+              <span aria-live="polite">{drawing ? 'Painting…' : 'Create illustration'} <small>with AI</small></span>
+            </button>
+          {/if}
         </div>
         {#if error}<p role="alert" class="error">{error}</p>{/if}
       </fieldset>
       <footer>
         <button class="secondary" type="button" disabled={busy} onclick={cancel}>Cancel</button>
-        <button class="primary" type="submit" disabled={busy}>
+        <button class="primary" type="submit" disabled={busy || drawing}>
           {busy ? 'Saving…' : initial ? 'Save changes' : 'Save entry'}
         </button>
       </footer>
@@ -230,7 +273,7 @@
 {#if viewing !== null}
   <Dialog label="Photo preview" close={() => viewing = null} width="94vw" focus=".viewer">
     <div class="viewer" tabindex="-1">
-      <PhotoStage urls={photos.map(photo => photo.url)} label={heading.trim() || 'Entry'} zoomed
+      <PhotoStage urls={photos.map(photo => photo.url)} ai={photos.map(photo => !!photo.ai)} label={heading.trim() || 'Entry'} zoomed
         bind:index={() => viewing ?? 0, i => viewing = i} toggle={() => viewing = null}/>
       <button class="exit icon glass" type="button" aria-label="Close photo" onclick={() => viewing = null}>
         <X size={21}/>
@@ -264,13 +307,16 @@
   .photos { display: flex; gap: 14px; flex-wrap: wrap; padding: 13px 0; border-radius: 12px; }
   .photos.dragging, .upload:hover { background: var(--faint); }
   .upload {
-    width: 100%; border: 1px dashed #c9c4ba; border-radius: 12px;
+    flex: 1 1 260px; border: 1px dashed #c9c4ba; border-radius: 12px;
     height: 86px; background: #f9f8f4; font-weight: 600; font-size: 14px;
   }
+  .upload:disabled { background: none; }
+  .upload.small { flex: none; }
   .upload small { color: var(--muted); font-weight: 400; font-size: 14px; }
   .thumb, .small { width: 93px; height: 78px; position: relative; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; }
   .view { width: 100%; height: 100%; border-radius: 9px; cursor: zoom-in; }
+  .thumb .ai-label { position: absolute; top: 4px; left: 5px; pointer-events: none; }
   .cover, .remove { position: absolute; background: #24231fdf; color: white; }
   .cover { bottom: 4px; left: 5px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
   button.cover { background: #fffefae6; color: var(--ink); }

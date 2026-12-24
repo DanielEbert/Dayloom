@@ -1,8 +1,9 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight, Maximize2 } from '@lucide/svelte';
 
-  let { urls, index = $bindable(), label, zoomed = false, toggle }: {
+  let { urls, ai, index = $bindable(), label, zoomed = false, toggle }: {
     urls: string[];
+    ai: boolean[];
     index: number;
     label: string;
     zoomed?: boolean;
@@ -34,10 +35,11 @@
 >
   {#key index}
     <button class="picture" type="button" aria-label={zoomed ? 'Back to entry' : 'View full photo'} onclick={toggle}>
-      <img src={urls[index]} alt="{label}, photo {index + 1}" />
+      <img src={urls[index]} alt="{label}, {ai[index] ? 'AI illustration' : 'photo'} {index + 1}" />
       {#if !zoomed}<span class="icon glass"><Maximize2 size={17} /></span>{/if}
     </button>
   {/key}
+  {#if ai[index]}<span class="ai-label">AI illustration</span>{/if}
   {#if count > 1}
     <button class="prev icon glass" type="button" aria-label="Previous photo" onclick={() => step(-1)}><ChevronLeft /></button>
     <button class="next icon glass" type="button" aria-label="Next photo" onclick={() => step(1)}><ChevronRight /></button>
@@ -52,6 +54,7 @@
   .picture:focus-visible { outline-offset: -4px; }
   .picture span, .prev, .next, .position { position: absolute; }
   .picture span { display: grid; place-items: center; right: 20px; bottom: 20px; }
+  .ai-label { position: absolute; left: 20px; bottom: 20px; padding: 4px 12px; border-radius: 20px; font-size: 12px; pointer-events: none; }
   .prev, .next { top: calc(50% - 21px); width: 42px; height: 42px; }
   .prev, .position { left: 20px; }
   .next { right: 20px; }
@@ -61,6 +64,7 @@
     .stage { height: 37dvh; }
     .position, .prev { left: 11px; }
     .position { top: 11px; }
+    .ai-label { left: 11px; bottom: 11px; }
     .next, .picture span { right: 11px; }
     .picture span { bottom: 11px; }
   }

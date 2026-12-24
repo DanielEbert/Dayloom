@@ -12,6 +12,7 @@ export type Entry = {
   body: string;
   tags: string[];
   photos: number[];
+  ai_photos: number[];
   location: Place | null;
 };
 
@@ -67,6 +68,7 @@ export async function api<T>(url = '/api/entries', method = 'GET', body?: FormDa
     const data = await res.json().catch(() => null);
     throw new Error(data?.error ?? 'Couldn’t reach the diary. Please try again.');
   }
+  if (res.headers.get('content-type')?.startsWith('image/')) return res.blob() as T;
   return res.status === 204 ? undefined as T : res.json();
 }
 

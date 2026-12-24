@@ -283,6 +283,7 @@
             onfocus={() => hovered = entry.id} onblur={() => hovered = undefined}>
             {#if entry.photos.length}
               <img src={photoUrl(entry.photos[0])} loading="lazy" alt="" draggable="false"/>
+              {#if entry.ai_photos.includes(entry.photos[0])}<i class="ai-label" title="AI-generated illustration">AI</i>{/if}
             {:else}
               <svg class="scene" viewBox="0 0 170 112"><use href="/trail.svg#lake"/></svg>
             {/if}
@@ -406,6 +407,8 @@
     flex: none; width: calc((100% + 14px) / var(--columns) - 14px);
     border-radius: 16px; scroll-snap-align: start; box-shadow: 0 2px 4px #22160405;
   }
+  .card { position: relative; }
+  .card i { position: absolute; top: 13px; left: 13px; font-style: normal; }
   .card.current, .card:hover { border-color: #e77a53; box-shadow: 0 2px 6px #87401a0d; }
   .card:focus-visible { outline-offset: -3px; }
   .card img, .scene, .unplaced-list img { height: 84px; width: 91px; object-fit: cover; border-radius: 10px; }

@@ -2,22 +2,24 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, BinaryIO
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 
+from ai import illustrate, suggest_tags
 from database import DATABASE, HERE, Entry, EntryTag, Photo, init_db, make_engine, write_session
 from places import search
 
 MAX_CONTENT_LENGTH = 64 * 1024 * 1024
+MAX_SUGGESTION_PHOTOS = 6
 
 
 async def check_origin(request: Request):
@@ -41,6 +43,7 @@ def entries(request: Request):
                 "id": entry.id, "date": entry.date, "time": entry.time,
                 "heading": entry.heading, "body": entry.body,
                 "photos": [photo.id for photo in entry.photos],
+                "ai_photos": [photo.id for photo in entry.photos if photo.ai],
                 "tags": [tag.name for tag in entry.tags],
                 "location": None if entry.location is None else {
                     "name": entry.location, "country": entry.country, "lat": entry.lat, "lng": entry.lng,
@@ -88,12 +91,12 @@ async def entry_form(request: Request):
 EntryForm = Annotated[FormData, Depends(entry_form)]
 
 
-def photo_data(upload: UploadFile):
+def photo_data(file: BinaryIO, size=2400):
     try:
-        with Image.open(upload.file, formats=["JPEG", "PNG", "WEBP"]) as image:
+        with Image.open(file, formats=["JPEG", "PNG", "WEBP"]) as image:
             if image.width * image.height > 50_000_000:
                 raise HTTPException(400, "Please choose a photo under 50 megapixels.")
-            image.thumbnail((2400, 2400))
+            image.thumbnail((size, size))
             result = BytesIO()
             ImageOps.exif_transpose(image).save(result, "WEBP", quality=87)
             return result.getvalue()
@@ -155,7 +158,8 @@ def save(request: Request, data: FormData, entry_id: int | None = None):
 
     # Each position is an existing photo ID or a new file in the multipart form.
     order = form.getlist("photos")
-    new = {key: photo_data(file) for key in order if isinstance(file := data.get(key), UploadFile)}
+    ai = set(form.getlist("ai"))
+    new = {key: photo_data(file.file) for key in order if isinstance(file := data.get(key), UploadFile)}
     with write_session(request.app.state.engine) as db:
         if entry_id is None:
             entry = Entry()
@@ -179,7 +183,7 @@ def save(request: Request, data: FormData, entry_id: int | None = None):
         photos = []
         for position, key in enumerate(order):
             if key in new:
-                item = Photo(data=new.pop(key))
+                item = Photo(data=new.pop(key), ai=key in ai)
             elif key in old:
                 item = old.pop(key)
             else:
@@ -189,6 +193,39 @@ def save(request: Request, data: FormData, entry_id: int | None = None):
         entry.photos = photos
         db.flush()
         return {"id": entry.id}
+
+
+def draft_fields(form: FormData):
+    # Drafts may be incomplete, so skip the checks that apply when saving.
+    fields = ("heading", "body", "date", "time", "location", "country")
+    return {name: value[:20_000] for name in fields if (value := form.get(name, "").strip())}
+
+
+@api.post("/images/generate")
+def generate_image(form: EntryForm):
+    entry = draft_fields(form)
+    if not any(entry.get(name) for name in ("heading", "body", "location")):
+        raise HTTPException(400, "Add some text or a location first.")
+    return Response(illustrate(entry), media_type="image/png")
+
+
+@api.post("/tags/suggest")
+def suggest(request: Request, form: EntryForm):
+    entry = draft_fields(form)
+    order = form.getlist("photos")[:MAX_SUGGESTION_PHOTOS]
+    with Session(request.app.state.engine) as db:
+        existing = list(db.scalars(
+            select(EntryTag.name).group_by(EntryTag.name).order_by(func.count().desc(), EntryTag.name)
+        ))
+        saved = [int(key) for key in order if key.isdecimal()]
+        files = {str(id): BytesIO(data) for id, data in db.execute(
+            select(Photo.id, Photo.data).where(Photo.id.in_(saved))
+        )}
+    files |= {key: file.file for key in order if isinstance(file := form.get(key), UploadFile)}
+    photos = [photo_data(files[key], 512) for key in order if key in files]
+    if not photos and not any(entry.get(name) for name in ("heading", "body", "location")):
+        raise HTTPException(400, "Add some text, a location or a photo first.")
+    return {"tags": suggest_tags(entry, photos, existing, form.getlist("tags"))}
 
 
 @api.delete("/entries/{entry_id:int}", status_code=204)

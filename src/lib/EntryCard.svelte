@@ -3,7 +3,7 @@
   import { dismiss, excerpt, fullDate, periodOf, photoUrl, shortDate, subDate, type Entry } from './diary';
   import Trail from './Trail.svelte';
 
-  let { entry, compact, scene, to, open, edit, remove, preview, cancelPreview }: {
+  let { entry, compact, scene, to, open, edit, remove }: {
     entry: Entry;
     compact: boolean;
     scene: number;
@@ -11,8 +11,6 @@
     open: (index?: number) => void;
     edit: () => void;
     remove: () => void;
-    preview: (event: PointerEvent) => void;
-    cancelPreview: () => void;
   } = $props();
 
   let menu = $state(false);
@@ -36,15 +34,15 @@
       class="read"
       aria-label="Read {entry.heading}, {fullDate(entry)}"
       onclick={() => open()}
-      onpointermove={(e) => !menu && preview(e)}
-      onpointerleave={cancelPreview}
-      onpointerdown={cancelPreview}
     >
       {#if photos.length}
-        <img class="main-image" loading="lazy" src={photoUrl(photos[0])} alt="" />
-      {/if}
-      {#if cover}
-        <span class="count glass"><Images size={15} strokeWidth={1.8} />{photos.length}</span>
+        <span class="picture">
+          <img class="main-image" loading="lazy" src={photoUrl(photos[0])} alt="" />
+          <span class="badges">
+            {#if cover}<span class="count glass"><Images size={15} strokeWidth={1.8} />{photos.length}</span>{/if}
+            {#if entry.ai_photos.includes(photos[0])}<span class="ai-label" title="AI-generated illustration">AI</span>{/if}
+          </span>
+        </span>
       {/if}
       <span class={['copy', { album: cover && photos.length > 1 }]}>
         <span class="title">{entry.heading}</span>
@@ -190,10 +188,12 @@
   .cover .album { width: calc(100% - 142px); }
   .cover .title { font-size: clamp(39px, 3.2vw, 48px); font-weight: 480; }
   .cover .excerpt { color: #fff; -webkit-line-clamp: 2; line-clamp: 2; max-width: 610px; }
+  .cover .picture { display: contents; }
+  .compact .picture { position: relative; flex: none; }
+  .badges { position: absolute; top: 4px; left: 4px; display: flex; align-items: center; gap: 6px; }
+  .cover .badges { top: 19px; left: 21px; }
+  .cover .ai-label { font-size: 13px; padding: 4px 11px; border-radius: 24px; }
   .count {
-    position: absolute;
-    top: 19px;
-    left: 21px;
     display: flex;
     align-items: center;
     font-size: 13px;
@@ -267,7 +267,7 @@
     .actions { right: 7px; top: 9px; }
     .cover .actions { right: 12px; top: 12px; }
     .prints { display: none; }
-    .count { top: 14px; left: 15px; }
+    .cover .badges { top: 14px; left: 15px; }
     .compact .read { padding: 12px 42px 12px 13px; gap: 10px; min-height: 78px; }
     .compact .main-image { width: 49px; height: 50px; }
     .compact .title { font-size: 21px; }

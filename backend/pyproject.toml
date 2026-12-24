@@ -5,14 +5,13 @@ requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.16,<2",
     "fastapi>=0.115,<1",
+    "httpx2>=2,<3",
     "pillow>=12,<14",
+    "python-dotenv>=1,<2",
     "python-multipart>=0.0.20,<1",
     "sqlalchemy>=2.0,<3",
     "uvicorn>=0.34,<1",
 ]
-
-[dependency-groups]
-dev = ["httpx2"]
 
 [tool.alembic]
 script_location = "%(here)s/migrations"

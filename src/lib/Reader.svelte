@@ -4,10 +4,9 @@
   import PhotoStage from './PhotoStage.svelte';
   import { fullDate, photoUrl, placeLabel, type Entry } from './diary';
 
-  let { entry, index = 0, preview = false, close, edit, remove }: {
+  let { entry, index = 0, close, edit, remove }: {
     entry: Entry;
     index?: number;
-    preview?: boolean;
     close: () => void;
     edit: () => void;
     remove: () => void;
@@ -21,12 +20,11 @@
   }
 </script>
 
-<Dialog label={entry.heading} width={zoomed ? '94vw' : '1050px'} close={dismiss} focus=".reader"
-  {preview} onpin={() => preview = false}>
+<Dialog label={entry.heading} width={zoomed ? '94vw' : '1050px'} close={dismiss} focus=".reader">
   <div class={['reader', { plain: !count }]} tabindex="-1">
     {#if count}
-      <PhotoStage urls={entry.photos.map(photoUrl)} label={entry.heading} {zoomed}
-        bind:index={() => index, i => { preview = false; index = i; }} toggle={() => zoomed = !zoomed}/>
+      <PhotoStage urls={entry.photos.map(photoUrl)} ai={entry.photos.map(id => entry.ai_photos.includes(id))} label={entry.heading} {zoomed}
+        bind:index toggle={() => zoomed = !zoomed}/>
     {/if}
     <button class={['exit icon', { glass: count > 0 }]} aria-label={zoomed ? 'Close photo' : 'Close entry'}
       onclick={dismiss}><X size={21}/></button>

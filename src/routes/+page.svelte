@@ -17,7 +17,7 @@
   type View = 'Timeline' | 'Gallery' | 'Map';
   type Overlay =
     | { kind: 'search' }
-    | { kind: 'read'; entry: Entry; index: number; preview: boolean }
+    | { kind: 'read'; entry: Entry; index: number }
     | { kind: 'editor'; entry?: Entry; locate?: boolean }
     | { kind: 'remove'; entry: Entry };
   type Filter = 'All entries' | Period | 'With photos' | 'Text only';
@@ -40,10 +40,7 @@
   let deleting = $state(false);
   let notice = $state('');
   let current = $state('');
-  let hoverTimer: ReturnType<typeof setTimeout>;
   let toastTimer: ReturnType<typeof setTimeout>;
-  let lastScroll = 0;
-  let blockedUntil = 0;
 
   const gallery = $derived(view === 'Gallery');
   const map = $derived(view === 'Map');
@@ -73,7 +70,7 @@
 
   onMount(() => {
     refresh();
-    return () => { cancelPreview(); clearTimeout(toastTimer); };
+    return () => clearTimeout(toastTimer);
   });
 
   async function refresh() {
@@ -89,8 +86,6 @@
     trackPosition();
   }
   function trackPosition() {
-    lastScroll = performance.now();
-    cancelPreview();
     const years = Array.from(document.querySelectorAll<HTMLElement>('[data-year]'));
     const atBottom = window.scrollY > 0 && Math.ceil(window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight;
     const focus = Math.min(window.innerHeight * .36, compact && !gallery ? 240 : 360);
@@ -117,23 +112,11 @@
     await tick();
     trackPosition();
   }
-  function cancelPreview() {
-    clearTimeout(hoverTimer);
-  }
-  function schedulePreview(e: PointerEvent, entry: Entry) {
-    cancelPreview();
-    if (e.pointerType !== 'mouse' || !matchMedia('(hover: hover)').matches ||
-      e.buttons || overlay || filterOpen || tagOpen || performance.now() < blockedUntil) return;
-    hoverTimer = setTimeout(() => {
-      if (!overlay && !filterOpen && !tagOpen && performance.now() - lastScroll > 500) read(entry, 0, true);
-    }, 750);
-  }
   function close() {
     overlay = null;
-    blockedUntil = performance.now() + 550;
   }
-  function read(entry: Entry, index = 0, preview = false) {
-    overlay = { kind: 'read', entry, index, preview };
+  function read(entry: Entry, index = 0) {
+    overlay = { kind: 'read', entry, index };
   }
   function edit(entry?: Entry, locate = false) {
     overlay = { kind: 'editor', entry, locate };
@@ -333,6 +316,7 @@
                   <button class="tile" id={index === 0 ? `album-${entry.id}` : undefined}
                     aria-label="{entry.heading}, photo {index+1}" onclick={() => read(entry, index)}>
                     <img loading="lazy" src={photoUrl(photo)} alt="" />
+                    {#if entry.ai_photos.includes(photo)}<i class="ai-label" title="AI-generated illustration">AI</i>{/if}
                     <span><b>{entry.heading}</b>{fullDate(entry)}</span>
                   </button>
                 {/each}
@@ -344,7 +328,6 @@
                 <EntryCard {entry} {compact}
                   scene={i * 2 + j} to={j + 1 < group.items.length ? 'next' : i + 1 < groups.length ? 'year' : 'end'}
                   open={index => read(entry, index)}
-                  preview={e => schedulePreview(e, entry)} {cancelPreview}
                   edit={() => edit(entry)} remove={() => confirmDelete(entry)} />
               {/each}
             </div>
@@ -369,8 +352,8 @@
 </main>
 
 {#if overlay?.kind === 'read'}
-  {const { entry, index, preview } = $derived(overlay)}
-  <Reader {entry} {index} {preview} {close} edit={() => edit(entry)} remove={() => confirmDelete(entry)}/>
+  {const { entry, index } = $derived(overlay)}
+  <Reader {entry} {index} {close} edit={() => edit(entry)} remove={() => confirmDelete(entry)}/>
 {:else if overlay?.kind === 'editor'}
   <Editor entry={overlay.entry} locate={overlay.locate} available={tags} {close} {saved} />
 {:else if overlay?.kind === 'remove'}
@@ -534,6 +517,7 @@
   .gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .tile { aspect-ratio: 1.12; position: relative; overflow: hidden; border-radius: 15px; }
   .tile img { width: 100%; height: 100%; object-fit: cover; transition: transform .45s; }
+  .tile i { position: absolute; top: 10px; left: 10px; font-style: normal; }
   .tile:hover img { transform: scale(1.05); }
   .tile span {
     display: flex; flex-direction: column; align-items: flex-start;

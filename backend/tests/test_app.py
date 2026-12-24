@@ -1,11 +1,14 @@
+import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from base64 import b64encode
+from contextlib import closing, nullcontext
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx2
 from alembic import command
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -39,6 +42,16 @@ class MigrationTest(DatabaseTest):
     def test_migrations_match_models(self):
         init_db(self.engine)
         command.check(alembic_config(self.engine))
+
+    def test_existing_photos_are_not_marked_as_ai(self):
+        config = alembic_config(self.engine)
+        command.upgrade(config, "0001")
+        with self.engine.execution_options(write=True).begin() as connection:
+            connection.exec_driver_sql("INSERT INTO entries (id, date, time, heading, body) VALUES (1, '2026', '', 'Trip', '')")
+            connection.exec_driver_sql("INSERT INTO photos (entry_id, position, data) VALUES (1, 0, x'00')")
+        init_db(self.engine)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT data, ai FROM photos").fetchall(), [(b"\0", 0)])
 
     def test_table_rebuild_keeps_photos(self):
         self.assertTrue(seed_db(seed, self.path))
@@ -189,3 +202,85 @@ class DiaryTest(DatabaseTest):
                 })
                 self.assertEqual(response.status_code, 413)
         self.assertEqual(self.entries(), [])
+
+    def suggest(self, reply, data, files=None, key="test-key", url="/api/tags/suggest"):
+        with (
+            patch.dict("os.environ", {"OPENROUTER_API_KEY": key, "OPENROUTER_MODEL": ""}),
+            patch("ai.httpx2.post", side_effect=[reply]) as post,
+        ):
+            response = self.client.post(url, data=data, files=files, headers=self.headers)
+        return response, post
+
+    @staticmethod
+    def reply(status=200, content=None):
+        return httpx2.Response(status, request=httpx2.Request("POST", "https://openrouter.ai"),
+                               json={"choices": [{"message": {"content": content}}]})
+
+    def test_suggest_tags_for_draft(self):
+        self.client.post("/api/entries", data={"date": "2026", "heading": "Trip", "tags": ["Travel", "Family"],
+                         "photos": ["a"]}, files={"a": upload("blue")}, headers=self.headers)
+        before = self.entries()
+        names = ["travel", "#Lake", "FAMILY", "lake", " ", "a" * 51, *"123456"]
+        response, post = self.suggest(
+            self.reply(content=json.dumps({"tags": names})),
+            {"date": "2026-06", "body": "Am See", "location": "Luzern", "country": "Switzerland",
+             "tags": ["family"], "photos": [str(before[0]["photos"][0]), "new-1", "999"]},
+            {"new-1": upload("red")},
+        )
+        self.assertEqual(response.json(), {"tags": ["Travel", "Lake", "1", "2", "3", "4"]})
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "openai/gpt-6.2-sol")
+        text, *images = payload["messages"][1]["content"]
+        self.assertEqual(json.loads(text["text"]), {
+            "body": "Am See", "date": "2026-06", "location": "Luzern", "country": "Switzerland",
+            "selected_tags": ["family"], "existing_tags": ["Family", "Travel"],
+        })
+        self.assertEqual(len(images), 2)
+        self.assertEqual(self.entries(), before)
+
+    def test_suggest_tags_errors(self):
+        draft = {"date": "2026", "heading": "Trip"}
+        for reply, status in [
+            (self.reply(401), 502), (self.reply(500), 502), (self.reply(content="no json"), 502),
+            (self.reply(content=None), 502), (self.reply(content='{"tags": [1]}'), 502),
+            (httpx2.ReadTimeout("slow"), 504), (httpx2.ConnectError("offline"), 502),
+        ]:
+            with self.assertLogs("uvicorn.error") if status == 502 else nullcontext():
+                response, _ = self.suggest(reply, draft)
+            self.assertEqual(response.status_code, status)
+            self.assertIn("error", response.json())
+        for data, key, status in [(draft, "", 503), ({"date": "2026"}, "test-key", 400)]:
+            response, post = self.suggest(self.reply(), data, key=key)
+            self.assertEqual(response.status_code, status)
+            post.assert_not_called()
+
+    def test_illustration(self):
+        url = "/api/images/generate"
+        image = upload("green")[1]
+        reply = httpx2.Response(200, request=httpx2.Request("POST", "https://openrouter.ai"),
+                                json={"data": [{"b64_json": b64encode(image).decode()}]})
+        draft = {"date": "2026", "heading": "Trip", "body": "A photo", "location": "Rome", "country": "Italy"}
+        response, post = self.suggest(reply, draft, url=url)
+        self.assertEqual((response.content, response.headers["content-type"]), (image, "image/png"))
+        payload = post.call_args.kwargs["json"]
+        self.assertIn("never a photograph", payload["prompt"])
+        self.assertTrue(payload["prompt"].endswith("Date: 2026\nPlace: Rome, Italy\nTrip\nA photo"))
+        self.assertNotIn("input_references", payload)
+
+        with self.assertLogs("uvicorn.error"):
+            self.assertEqual(self.suggest(self.reply(), draft, url=url)[0].status_code, 502)
+        response, post = self.suggest(reply, {"date": "2026"}, url=url)
+        self.assertEqual(response.status_code, 400)
+        post.assert_not_called()
+
+    def test_ai_label_is_kept(self):
+        data = {"date": "2026", "heading": "Trip", "photos": ["a", "b"], "ai": ["b"]}
+        files = {"a": upload("blue"), "b": upload("red")}
+        result = self.client.post("/api/entries", data=data, files=files, headers=self.headers)
+        a, b = self.entries()[0]["photos"]
+        self.assertEqual(self.entries()[0]["ai_photos"], [b])
+        # Neither reordering nor a missing or wrong flag relabels a saved photo.
+        edit = {"date": "2026", "heading": "Trip", "photos": [str(b), str(a)], "ai": [str(a)]}
+        self.client.put(f"/api/entries/{result.json()['id']}", data=edit, headers=self.headers)
+        self.assertEqual(self.entries()[0]["photos"], [b, a])
+        self.assertEqual(self.entries()[0]["ai_photos"], [b])

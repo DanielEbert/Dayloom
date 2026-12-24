@@ -5,6 +5,9 @@ services:
     ports:
       # Localhost only: Docker bypasses ufw, and the app has no login.
       - "127.0.0.1:29130:29130"
+    env_file:
+      - path: .env
+        required: false
     volumes:
       # Holds diary.sqlite3 and the bundled places.json.gz.
       - ./backend/data:/app/backend/data

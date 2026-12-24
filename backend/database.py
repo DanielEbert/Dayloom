@@ -5,7 +5,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import (
-    URL, CheckConstraint, Engine, ForeignKey, Index, REAL, Text, create_engine, event,
+    URL, CheckConstraint, Engine, ForeignKey, Index, REAL, Text, create_engine, event, false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -59,6 +59,7 @@ class Photo(Base):
     entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"))
     position: Mapped[int]
     data: Mapped[bytes] = mapped_column(deferred=True, deferred_raiseload=True)
+    ai: Mapped[bool] = mapped_column(server_default=false())
 
 
 class EntryTag(Base):

@@ -1,14 +1,12 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
 
-  let { label, children, close, width = '480px', preview = false, focus, onpin }: {
+  let { label, children, close, width = '480px', focus }: {
     label: string;
     children: Snippet;
     close: () => void;
     width?: string;
-    preview?: boolean;
     focus?: string;
-    onpin?: () => void;
   } = $props();
 
   let dialog: HTMLDialogElement;
@@ -30,17 +28,8 @@
   style:width
   aria-label={label}
   oncancel={(e) => { e.preventDefault(); close(); }}
-  onpointerdown={(e) => { outside = isOutside(e); if (!outside) onpin?.(); }}
+  onpointerdown={(e) => outside = isOutside(e)}
   onpointerup={(e) => { if (outside && isOutside(e)) close(); }}
-  onpointermove={(e) => { if (preview && isOutside(e)) close(); }}
-  onwheel={(e) => {
-    if (!preview || Math.abs(e.deltaY) <= 1) return;
-    if (dialog.scrollHeight > dialog.clientHeight && e.deltaY > 0) onpin?.();
-    else {
-      close();
-      window.scrollBy(0, e.deltaY);
-    }
-  }}
 >
   {@render children()}
 </dialog>

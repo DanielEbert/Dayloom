@@ -7,5 +7,6 @@ __pycache__/
 *.sqlite*
 .env
 .env.*
+!.env.template
 /backend/seed/seed.py
 /backend/seed/photos/
