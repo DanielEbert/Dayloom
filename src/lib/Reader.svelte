@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { ArrowUpRight, ChevronLeft, ChevronRight, MapPin, Maximize2, Pencil, Trash2, X } from '@lucide/svelte';
+  import { ArrowUpRight, MapPin, Pencil, Trash2, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
+  import PhotoStage from './PhotoStage.svelte';
   import { fullDate, photoUrl, placeLabel, type Entry } from './diary';
 
   let { entry, index = 0, preview = false, close, edit, remove }: {
@@ -13,51 +14,19 @@
   } = $props();
   let zoomed = $state(false);
   let count = $derived(entry.photos.length);
-  let startX = 0;
-  let startY = 0;
 
-  function step(delta: number) {
-    preview = false;
-    index = (index + delta + count) % count;
-  }
-  function keydown(e: KeyboardEvent) {
-    if (count < 2) return;
-    if (e.key === 'ArrowLeft') step(-1);
-    if (e.key === 'ArrowRight') step(1);
-  }
   function dismiss() {
     if (zoomed) zoomed = false;
     else close();
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
-
 <Dialog label={entry.heading} width={zoomed ? '94vw' : '1050px'} close={dismiss} focus=".reader"
   {preview} onpin={() => preview = false}>
-  <div class={['reader', { zoomed, plain: !count }]} tabindex="-1">
+  <div class={['reader', { plain: !count }]} tabindex="-1">
     {#if count}
-      <div class="stage" role="group" aria-label="Photos"
-        ontouchstart={(e) => { startX = e.touches[0].clientX; startY = e.touches[0].clientY; }}
-        ontouchend={(e) => {
-          const dx = startX - e.changedTouches[0].clientX;
-          const dy = startY - e.changedTouches[0].clientY;
-          if (Math.abs(dx) > Math.max(50, Math.abs(dy))) step(Math.sign(dx));
-        }}
-      >
-        {#key index}
-          <button class="picture" aria-label={zoomed ? 'Back to entry' : 'View full photo'}
-            onclick={() => zoomed = !zoomed}>
-            <img src={photoUrl(entry.photos[index])} alt="{entry.heading}, photo {index + 1}" />
-            {#if !zoomed}<span class="icon glass"><Maximize2 size={17} /></span>{/if}
-          </button>
-        {/key}
-        {#if count > 1}
-          <button class="prev icon glass" aria-label="Previous photo" onclick={() => step(-1)}><ChevronLeft /></button>
-          <button class="next icon glass" aria-label="Next photo" onclick={() => step(1)}><ChevronRight /></button>
-          <span class="position glass" aria-live="polite">{index + 1} / {count}</span>
-        {/if}
-      </div>
+      <PhotoStage urls={entry.photos.map(photoUrl)} label={entry.heading} {zoomed}
+        bind:index={() => index, i => { preview = false; index = i; }} toggle={() => zoomed = !zoomed}/>
     {/if}
     <button class={['exit icon', { glass: count > 0 }]} aria-label={zoomed ? 'Close photo' : 'Close entry'}
       onclick={dismiss}><X size={21}/></button>
@@ -96,21 +65,7 @@
 
 <style>
   .reader { position: relative; outline: 0; }
-  .stage { position: relative; height: clamp(240px, 49dvh, 590px); background: #1c1b19; }
-  .picture, .picture img { width: 100%; height: 100%; object-fit: cover; }
-  .picture { cursor: zoom-in; animation: reveal .3s; }
-  .picture:focus-visible { outline-offset: -4px; }
-  .picture span, .exit, .prev, .next, .position { position: absolute; }
-  .picture span { display: grid; place-items: center; right: 20px; bottom: 20px; }
-  :global(dialog):has(> .zoomed) { overflow: hidden; }
-  .zoomed .stage { height: 90dvh; }
-  .zoomed .picture { display: block; cursor: zoom-out; }
-  .zoomed img { object-fit: contain; }
-  .exit { right: 20px; top: 20px; }
-  .prev, .next { top: calc(50% - 21px); width: 42px; height: 42px; }
-  .prev, .position { left: 20px; }
-  .next { right: 20px; }
-  .position { top: 20px; border-radius: 35px; padding: 6px 14px; font-size: 13px; font-weight: 550; }
+  .exit { position: absolute; right: 20px; top: 20px; }
   .paper { padding: 27px 48px 39px; }
   .plain .paper { min-height: 63dvh; padding: 11% 12%; }
   .plain .exit { background: var(--faint); }
@@ -131,18 +86,13 @@
   .strip button { border-radius: 8px; }
   .strip button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
   .strip img { object-fit: cover; width: 73px; height: 51px; border-radius: 8px; }
-  @keyframes reveal { from { opacity: .7; } }
   @media (max-width: 700px) {
     .paper, .plain .paper { padding: 23px 20px 32px; }
     .plain .paper { padding-top: 75px; }
-    .stage { height: 37dvh; }
     .tools .secondary { font-size: 13px; min-height: 32px; padding: 0 11px; }
     time { font-size: 13px; }
     p { font-size: 16px; }
-    .position, .prev { left: 11px; }
-    .position, .exit { top: 11px; }
-    .exit, .next, .picture span { right: 11px; }
-    .picture span { bottom: 11px; }
+    .exit { right: 11px; top: 11px; }
     .strip img { width: 58px; height: 45px; }
   }
 </style>

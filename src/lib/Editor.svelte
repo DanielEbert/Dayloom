@@ -2,6 +2,7 @@
   import { onDestroy, untrack } from 'svelte';
   import { ImagePlus, Plus, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
+  import PhotoStage from './PhotoStage.svelte';
   import TagEditor from './TagEditor.svelte';
   import LocationEditor from './LocationEditor.svelte';
   import { api, message, periodOf, periods, photoUrl, today, type Entry, type Place } from './diary';
@@ -36,6 +37,7 @@
   let error = $state('');
   let dragging = $state(false);
   let discarding = $state(false);
+  let viewing = $state<number | null>(null);
   const date = $derived(day.slice(0, period === 'Day' ? 10 : period === 'Month' ? 7 : 4));
   const changed = $derived(date !== when || (period === 'Day' && time !== (initial?.time ?? '')) ||
     moved || !!locationQuery.trim() ||
@@ -57,6 +59,15 @@
       photos.push({ file, url: URL.createObjectURL(file) });
     }
     if (picker) picker.value = '';
+  }
+  function paste(e: ClipboardEvent) {
+    const data = e.clipboardData;
+    if (busy || discarding || viewing !== null || !data?.files.length) return;
+    // Office apps copy rich text together with a picture of it. Keep the text when pasting into a field.
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (typing && data.getData('text/plain') && data.getData('text/html')) return;
+    e.preventDefault();
+    add(data.files);
   }
   function dropPhoto(i: number) {
     const [item] = photos.splice(i, 1);
@@ -120,6 +131,8 @@
   }
 </script>
 
+<svelte:window onpaste={paste}/>
+
 <Dialog label={initial ? 'Edit entry' : 'New entry'} close={cancel} width="700px"
   focus={locate ? 'input[aria-label="Location"]' : '#heading'}>
   {#if discarding}
@@ -173,9 +186,7 @@
         <LocationEditor bind:place bind:query={locationQuery}/>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple
           bind:this={picker} onchange={e => add(e.currentTarget.files)} />
-        {#if photos.length}
-          <div class="caption">Photos <span>Choose a photo to make it the cover</span></div>
-        {/if}
+        {#if photos.length}<div class="caption">Photos</div>{/if}
         <div class={['photos', { dragging }]}
           role="group" aria-label="Entry photos"
           ondragover={e => { e.preventDefault(); dragging = true; }}
@@ -183,11 +194,13 @@
           ondrop={e => { e.preventDefault(); dragging = false; add(e.dataTransfer?.files ?? null); }}>
           {#each photos as photo, i (photo.url)}
             <div class="thumb">
-              <button type="button" aria-label="Make photo {i + 1} the cover" aria-pressed={i === 0}
-                onclick={() => { photos = [photo, ...photos.filter((_, n) => n !== i)]; }}>
+              <button class="view" type="button" aria-label="View photo {i + 1}" onclick={() => viewing = i}>
                 <img src={photo.url} alt="" />
-                {#if i === 0}<span>Cover</span>{/if}
               </button>
+              {#if i === 0}<span class="cover">Cover</span>{:else}
+                <button class="cover" type="button" aria-label="Make photo {i + 1} the cover"
+                  onclick={() => { photos = [photo, ...photos.filter((_, n) => n !== i)]; }}>Set cover</button>
+              {/if}
               <button class="remove" type="button" aria-label="Remove photo {i + 1}" onclick={() => dropPhoto(i)}>
                 <X size={14}/>
               </button>
@@ -197,7 +210,7 @@
             aria-label="Add photos" onclick={() => picker?.click()}>
             {#if photos.length}<Plus size={23}/>{:else}
               <ImagePlus size={22} strokeWidth={1.7}/>
-              <span>Add photos <small>or drop them here</small></span>
+              <span>Add photos <small>or drop or paste them here</small></span>
             {/if}
           </button>
         </div>
@@ -213,9 +226,22 @@
   {/if}
 </Dialog>
 
+<!-- Kept outside the editor dialog so that its clicks don't bubble there and close it. -->
+{#if viewing !== null}
+  <Dialog label="Photo preview" close={() => viewing = null} width="94vw" focus=".viewer">
+    <div class="viewer" tabindex="-1">
+      <PhotoStage urls={photos.map(photo => photo.url)} label={heading.trim() || 'Entry'} zoomed
+        bind:index={() => viewing ?? 0, i => viewing = i} toggle={() => viewing = null}/>
+      <button class="exit icon glass" type="button" aria-label="Close photo" onclick={() => viewing = null}>
+        <X size={21}/>
+      </button>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
   form, .discard { padding: 31px 35px 26px; }
-  .top, footer, .caption { display: flex; align-items: center; justify-content: space-between; }
+  .top, footer { display: flex; align-items: center; justify-content: space-between; }
   .top { margin-bottom: 24px; }
   .top .icon { background: var(--faint); }
   h2 { font-size: 34px; padding-top: 6px; }
@@ -235,7 +261,6 @@
   textarea { font-size: 16px; line-height: 1.65; resize: vertical; min-height: 100px; }
   ::placeholder { color: #a6a199; }
   .caption { margin-top: 16px; font-size: 14px; font-weight: 600; }
-  .caption span { font-size: 12px; color: var(--muted); font-weight: 400; }
   .photos { display: flex; gap: 14px; flex-wrap: wrap; padding: 13px 0; border-radius: 12px; }
   .photos.dragging, .upload:hover { background: var(--faint); }
   .upload {
@@ -245,11 +270,15 @@
   .upload small { color: var(--muted); font-weight: 400; font-size: 14px; }
   .thumb, .small { width: 93px; height: 78px; position: relative; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; }
-  .thumb button:first-child { width: 100%; height: 100%; border-radius: 9px; }
-  .thumb span, .remove { position: absolute; background: #24231fdf; color: white; }
-  .thumb span { bottom: 4px; left: 5px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+  .view { width: 100%; height: 100%; border-radius: 9px; cursor: zoom-in; }
+  .cover, .remove { position: absolute; background: #24231fdf; color: white; }
+  .cover { bottom: 4px; left: 5px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+  button.cover { background: #fffefae6; color: var(--ink); }
+  button.cover:hover { background: white; }
   .remove { top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid white; }
   footer { margin-top: 16px; gap: 10px; justify-content: flex-end; }
+  .viewer { position: relative; outline: 0; }
+  .exit { position: absolute; right: 20px; top: 20px; }
   .discard p { color: var(--muted); margin: 8px 0 26px; }
   @media (max-width: 700px) {
     form, .discard { padding: 22px 18px; }
@@ -260,8 +289,8 @@
     .date-row label span, .upload small { display: none; }
     #heading { font-size: 31px; }
     .thumb, .small { width: 76px; height: 65px; }
-    .caption span { font-size: 11px; }
     .upload { height: 65px; }
     textarea { height: 115px; }
+    .exit { right: 11px; top: 11px; }
   }
 </style>

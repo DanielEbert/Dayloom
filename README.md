@@ -25,7 +25,7 @@ Open [localhost:43871](http://localhost:43871). Vite proxies `/api` to FastAPI o
 - To pin an entry, select a city in the editor or enter `latitude, longitude` and select the coordinates. **Without location** lists entries you can place. Only saved locations appear on the map.
 - Follow the trail from each year’s flag. Select a date or marker to open its entry.
 - Choose **Day**, **Month**, or **Year** in the editor. Orange markers indicate days, green markers indicate months, and gold markers indicate years. Empty stretches of time are compressed.
-- Choose the **…** menu to edit or delete. Drop photos into the editor or use **Add photos**. Select a thumbnail to make it the cover. JPEG, PNG, and WebP uploads are saved as WebP copies up to 2,400 pixels on the long edge. Keep your original files separately.
+- Choose the **…** menu to edit or delete. Drop photos into the editor, paste an image from the clipboard, or use **Add photos**. Select a thumbnail to view the full photo, or **Set cover** to make it the cover. JPEG, PNG, and WebP uploads are saved as WebP copies up to 2,400 pixels on the long edge. Keep your original files separately.
 
 ## Seed an empty diary (optional)
 
