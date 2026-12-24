@@ -1,5 +1,9 @@
 # Daybook
 
+![Daybook timeline showing Lake Lucerne and Heidelberg](docs/screenshots/timeline.jpg)
+
+![Lake Lucerne entry showing Chapel Bridge and the Water Tower](docs/screenshots/lake-lucerne.jpg)
+
 A personal diary with a SvelteKit frontend and a local Flask API. Entries and their photos live together in SQLite.
 
 ## Run
