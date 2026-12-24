@@ -13,8 +13,14 @@ export type Entry = {
   tags: string[];
   photos: number[];
   ai_photos: number[];
+  /** Pages that web images were found on, by photo ID. */
+  sources: Record<number, string>;
   location: Place | null;
 };
+
+export type WebImage = { url: string; thumbnail: string; source: string; site: string; title: string };
+
+export const siteName = (url: string) => new URL(url).hostname.replace(/^www\./, '');
 
 export type Period = 'Day' | 'Month' | 'Year';
 export const periods: Period[] = ['Day', 'Month', 'Year'];

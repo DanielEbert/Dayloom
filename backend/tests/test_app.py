@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import create_app
+from images import public_address
 from database import alembic_config, init_db, make_engine
 from seed.dummy_seeds import seed
 from seed.seed_db import seed_db
@@ -284,3 +285,115 @@ class DiaryTest(DatabaseTest):
         self.client.put(f"/api/entries/{result.json()['id']}", data=edit, headers=self.headers)
         self.assertEqual(self.entries()[0]["photos"], [b, a])
         self.assertEqual(self.entries()[0]["ai_photos"], [b])
+
+    def test_image_queries(self):
+        url = "/api/images/queries"
+        reply = self.reply(content=json.dumps({"queries": [" Rome  Colosseum ", "Rome Colosseum", "", "a", "b", "c"]}))
+        response, post = self.suggest(reply, {"date": "2026", "heading": "Trip"}, url=url)
+        self.assertEqual(response.json(), {"queries": ["Rome Colosseum", "a", "b"]})
+        self.assertIn("Never include names of private people", post.call_args.kwargs["json"]["messages"][0]["content"])
+        response, post = self.suggest(reply, {"date": "2026"}, url=url)
+        self.assertEqual(response.status_code, 400)
+        post.assert_not_called()
+
+    def search(self, reply, data, key="test-key"):
+        with patch.dict("os.environ", {"SERPER_API_KEY": key}), patch("ai.httpx2.post", side_effect=[reply]) as post:
+            return self.client.post("/api/images/search", data=data, headers=self.headers), post
+
+    @staticmethod
+    def results(status=200, **content):
+        return httpx2.Response(status, request=httpx2.Request("POST", "https://google.serper.dev"), json=content)
+
+    def test_image_search(self):
+        item = {"imageUrl": "https://a.example/1.jpg", "thumbnailUrl": "https://t.example/1", "title": "One",
+                "link": "https://a.example/page", "domain": "a.example"}
+        images = [item, item, {**item, "imageUrl": "https://b.example/2.jpg", "link": "javascript:alert(1)"}, {}]
+        response, post = self.search(self.results(images=images), {"q": " Rome  sunset ", "page": "2"})
+        self.assertEqual(response.json(), {"images": [{
+            "url": "https://a.example/1.jpg", "thumbnail": "https://t.example/1", "title": "One",
+            "source": "https://a.example/page", "site": "a.example",
+        }]})
+        self.assertEqual(post.call_args.kwargs["json"], {"q": "Rome sunset", "page": 2})
+        self.assertEqual(post.call_args.kwargs["headers"], {"X-API-KEY": "test-key"})
+        for reply, text in [(self.results(403), "SERPER_API_KEY"), (self.results(), "search"),
+                            (self.results(400, message="Not enough credits"), "out of credits")]:
+            with self.assertLogs("uvicorn.error"):
+                response, _ = self.search(reply, {"q": "Rome"})
+            self.assertEqual(response.status_code, 502)
+            self.assertIn(text, response.json()["error"])
+        for data, key, status in [({"q": " "}, "k", 400), ({"q": "a", "page": "0"}, "k", 400), ({"q": "a"}, "", 503)]:
+            response, post = self.search(self.results(images=[]), data, key)
+            self.assertEqual(response.status_code, status)
+            post.assert_not_called()
+
+    def fetch(self, handler, url="https://a.example/1.jpg", addresses=None):
+        """Import an image from a fake web with fake DNS."""
+        addresses = {"a.example": "93.184.215.14", "local.example": "192.168.1.5"} | (addresses or {})
+        real, requests = httpx2.Client, []
+
+        def handle(request):
+            requests.append(request)
+            return handler(request)
+
+        with (
+            patch("images.socket.getaddrinfo", side_effect=lambda host, *_, **__: [(0, 0, 0, "", (addresses.get(host, host), 0))]),
+            patch("images.httpx2.Client", side_effect=lambda **options: real(transport=httpx2.MockTransport(handle), **options)),
+        ):
+            return self.client.post("/api/images/import", data={"url": url}, headers=self.headers), requests
+
+    def test_image_import(self):
+        image = upload("green")[1]
+
+        def web(request):
+            if request.url.path == "/old.jpg":
+                return httpx2.Response(302, headers={"location": "/1.jpg"})
+            return httpx2.Response(200, content=image)
+
+        response, requests = self.fetch(web, "https://a.example/old.jpg")
+        self.assertEqual((response.status_code, response.headers["content-type"]), (200, "image/webp"))
+        with Image.open(BytesIO(response.content)) as result:
+            self.assertEqual((result.format, result.size), ("WEBP", (18, 12)))
+        # The connection goes to the checked address, while TLS and the server still see the host name.
+        self.assertEqual([request.url.host for request in requests], ["93.184.215.14"] * 2)
+        self.assertEqual(requests[1].headers["host"], "a.example")
+        self.assertEqual(requests[1].extensions["sni_hostname"], "a.example")
+        self.assertEqual(self.fetch(lambda _: httpx2.Response(200, content=b"<html>"))[0].status_code, 400)
+
+    def test_image_import_refuses_unsafe_downloads(self):
+        def ok(_):
+            return httpx2.Response(200, content=upload("green")[1])
+
+        for url in ["", "file:///etc/passwd", "http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/",
+                    "http://[::ffff:127.0.0.1]/", "https://local.example/1.jpg", "https://a.example:8080/1.jpg"]:
+            with self.subTest(url=url), self.assertLogs("uvicorn.error"):
+                response, requests = self.fetch(ok, url)
+                self.assertEqual((response.status_code, requests), (502, []))
+        for target in ["http://local.example/", "http://127.0.0.1/", "https://a.example/loop"]:
+            with self.subTest(redirect=target), self.assertLogs("uvicorn.error"):
+                response, requests = self.fetch(lambda _: httpx2.Response(302, headers={"location": target}))
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual({request.url.host for request in requests}, {"93.184.215.14"})
+        with patch("images.MAX_BYTES", 10), self.assertLogs("uvicorn.error"):
+            self.assertEqual(self.fetch(ok)[0].status_code, 502)
+        with self.assertLogs("uvicorn.error"):
+            self.assertEqual(self.fetch(lambda _: httpx2.Response(403))[0].status_code, 502)
+
+    def test_mixed_dns_answers_are_refused(self):
+        answers = [(0, 0, 0, "", (address, 0)) for address in ("93.184.215.14", "10.0.0.1")]
+        with patch("images.socket.getaddrinfo", return_value=answers), self.assertRaises(ValueError):
+            public_address(httpx2.URL("https://a.example/"))
+
+    def test_web_source_is_kept(self):
+        page = "https://a.example/page"
+        data = {"date": "2026", "heading": "Trip", "photos": ["a", "b"], "source-b": page}
+        files = {"a": upload("blue"), "b": upload("red")}
+        result = self.client.post("/api/entries", data=data, files=files, headers=self.headers)
+        a, b = self.entries()[0]["photos"]
+        self.assertEqual(self.entries()[0]["sources"], {str(b): page})
+        edit = {"date": "2026", "heading": "Trip", "photos": [str(b), str(a)], f"source-{a}": page}
+        self.client.put(f"/api/entries/{result.json()['id']}", data=edit, headers=self.headers)
+        self.assertEqual(self.entries()[0]["sources"], {str(b): page})
+        bad = self.client.post("/api/entries", data={**data, "source-b": "javascript:alert(1)"}, files=files,
+                               headers=self.headers)
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(len(self.entries()), 1)

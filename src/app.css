@@ -113,7 +113,7 @@ button.glass:hover, button.glass[aria-expanded=true] { background: #16141099; }
   color: var(--ink);
   box-shadow: 0 1px 4px #3025071c, 0 0 0 .5px #3025070a;
 }
-/* Marks AI-generated illustrations. Position it where it is used. */
+/* Marks AI illustrations and web images. Position it where it is used. */
 .ai-label {
   padding: 1px 7px; border-radius: 10px; background: #24231fdf; color: white;
   font: 600 11px/1.5 'DM Sans Variable', system-ui, sans-serif; letter-spacing: .03em;

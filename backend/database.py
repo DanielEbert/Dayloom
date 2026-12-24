@@ -60,6 +60,8 @@ class Photo(Base):
     position: Mapped[int]
     data: Mapped[bytes] = mapped_column(deferred=True, deferred_raiseload=True)
     ai: Mapped[bool] = mapped_column(server_default=false())
+    # The page a web image was found on.
+    source: Mapped[str | None] = mapped_column(Text)
 
 
 class EntryTag(Base):

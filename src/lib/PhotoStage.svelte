@@ -1,14 +1,17 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight, Maximize2 } from '@lucide/svelte';
+  import { siteName } from './diary';
 
-  let { urls, ai, index = $bindable(), label, zoomed = false, toggle }: {
+  let { urls, ai, sources, index = $bindable(), label, zoomed = false, toggle }: {
     urls: string[];
     ai: boolean[];
+    sources: (string | undefined)[];
     index: number;
     label: string;
     zoomed?: boolean;
     toggle: () => void;
   } = $props();
+  const source = $derived(sources[index]);
   const count = $derived(urls.length);
   let startX = 0;
   let startY = 0;
@@ -39,7 +42,8 @@
       {#if !zoomed}<span class="icon glass"><Maximize2 size={17} /></span>{/if}
     </button>
   {/key}
-  {#if ai[index]}<span class="ai-label">AI illustration</span>{/if}
+  {#if ai[index]}<span class="ai-label">AI illustration</span>
+  {:else if source}<a class="ai-label" href={source} target="_blank" rel="noopener noreferrer">Web · {siteName(source)}</a>{/if}
   {#if count > 1}
     <button class="prev icon glass" type="button" aria-label="Previous photo" onclick={() => step(-1)}><ChevronLeft /></button>
     <button class="next icon glass" type="button" aria-label="Next photo" onclick={() => step(1)}><ChevronRight /></button>
@@ -54,7 +58,10 @@
   .picture:focus-visible { outline-offset: -4px; }
   .picture span, .prev, .next, .position { position: absolute; }
   .picture span { display: grid; place-items: center; right: 20px; bottom: 20px; }
-  .ai-label { position: absolute; left: 20px; bottom: 20px; padding: 4px 12px; border-radius: 20px; font-size: 12px; pointer-events: none; }
+  .ai-label { position: absolute; left: 20px; bottom: 20px; padding: 4px 12px; border-radius: 20px; font-size: 12px; }
+  span.ai-label { pointer-events: none; }
+  a.ai-label { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+  a.ai-label:hover { text-decoration: underline; }
   .prev, .next { top: calc(50% - 21px); width: 42px; height: 42px; }
   .prev, .position { left: 20px; }
   .next { right: 20px; }

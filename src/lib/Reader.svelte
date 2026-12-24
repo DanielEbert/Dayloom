@@ -23,7 +23,8 @@
 <Dialog label={entry.heading} width={zoomed ? '94vw' : '1050px'} close={dismiss} focus=".reader">
   <div class={['reader', { plain: !count }]} tabindex="-1">
     {#if count}
-      <PhotoStage urls={entry.photos.map(photoUrl)} ai={entry.photos.map(id => entry.ai_photos.includes(id))} label={entry.heading} {zoomed}
+      <PhotoStage urls={entry.photos.map(photoUrl)} ai={entry.photos.map(id => entry.ai_photos.includes(id))}
+        sources={entry.photos.map(id => entry.sources[id])} label={entry.heading} {zoomed}
         bind:index toggle={() => zoomed = !zoomed}/>
     {/if}
     <button class={['exit icon', { glass: count > 0 }]} aria-label={zoomed ? 'Close photo' : 'Close entry'}

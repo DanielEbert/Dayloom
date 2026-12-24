@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { ImagePlus, Paintbrush, Plus, X } from '@lucide/svelte';
+  import { ImagePlus, Paintbrush, Plus, Search, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
+  import ImageSearch from './ImageSearch.svelte';
   import PhotoStage from './PhotoStage.svelte';
   import TagEditor from './TagEditor.svelte';
   import LocationEditor from './LocationEditor.svelte';
-  import { api, message, periodOf, periods, photoUrl, today, type Entry, type Place } from './diary';
+  import { api, message, periodOf, periods, photoUrl, siteName, today, type Entry, type Place, type WebImage } from './diary';
 
   let { entry, available, close, saved, locate = false }: {
     locate?: boolean;
@@ -15,7 +16,7 @@
     saved: (id: number, isEdit: boolean) => void;
   } = $props();
 
-  type DraftPhoto = { url: string; id?: number; file?: File; ai?: boolean };
+  type DraftPhoto = { url: string; id?: number; file?: File; ai?: boolean; source?: string; origin?: string };
   const initial = untrack(() => entry);
   const when = initial?.date ?? today();
   const months = Array.from({ length: 12 }, (_, i) =>
@@ -31,14 +32,19 @@
   let place = $state.raw<Place | null>(initial?.location ?? null);
   let locationQuery = $state('');
   const moved = $derived(place !== (initial?.location ?? null));
-  let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({ id, url: photoUrl(id), ai: initial.ai_photos.includes(id) })) ?? []);
+  let photos = $state<DraftPhoto[]>(initial?.photos.map(id => ({
+    id, url: photoUrl(id), ai: initial.ai_photos.includes(id), source: initial.sources[id]
+  })) ?? []);
   let picker = $state<HTMLInputElement>();
   let busy = $state(false);
   let drawing = $state(false);
+  let finding = $state(false);
+  let importing = $state(0);
   let error = $state('');
   let dragging = $state(false);
   let discarding = $state(false);
   let viewing = $state<number | null>(null);
+  const described = $derived(!!(heading.trim() || body.trim() || place));
   const date = $derived(day.slice(0, period === 'Day' ? 10 : period === 'Month' ? 7 : 4));
   const changed = $derived(date !== when || (period === 'Day' && time !== (initial?.time ?? '')) ||
     moved || !!locationQuery.trim() ||
@@ -63,7 +69,7 @@
   }
   function paste(e: ClipboardEvent) {
     const data = e.clipboardData;
-    if (busy || discarding || viewing !== null || !data?.files.length) return;
+    if (busy || discarding || viewing !== null || finding || !data?.files.length) return;
     // Office apps copy rich text together with a picture of it. Keep the text when pasting into a field.
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
     if (typing && data.getData('text/plain') && data.getData('text/html')) return;
@@ -95,6 +101,7 @@
       form.append('photos', key);
       if (photo.file) form.append(key, photo.file);
       if (photo.ai) form.append('ai', key);
+      if (photo.file && photo.source) form.set(`source-${key}`, photo.source);
     });
     return form;
   }
@@ -120,15 +127,35 @@
       drawing = false;
     }
   }
+  async function searches() {
+    return (await api<{ queries: string[] }>('/api/images/queries', 'POST', draftWithPlace([]))).queries;
+  }
+  async function addWebImage(image: WebImage) {
+    const form = new FormData();
+    form.set('url', image.url);
+    importing++;
+    try {
+      const data = await api<Blob>('/api/images/import', 'POST', form);
+      const file = new File([data], 'web.webp', { type: data.type });
+      photos.push({ file, url: URL.createObjectURL(file), source: image.source, origin: image.url });
+    } finally {
+      importing--;
+    }
+  }
+  function removeWebImage(image: WebImage) {
+    const i = photos.findIndex(photo => photo.origin === image.url);
+    if (i >= 0) dropPhoto(i);
+  }
+  const own = (photo: DraftPhoto) => !photo.ai && !photo.source;
   async function suggest() {
-    // The backend looks at the first six photos, so don't upload more. Illustrations only repeat the text.
-    const form = draftWithPlace(photos.filter(photo => !photo.ai).slice(0, 6));
+    // The backend looks at the first six photos, so don't upload more. Illustrations and web images aren't the user's.
+    const form = draftWithPlace(photos.filter(own).slice(0, 6));
     return (await api<{ tags: string[] }>('/api/tags/suggest', 'POST', form)).tags;
   }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (busy || drawing || discarding) return;
+    if (busy || drawing || importing || discarding) return;
     error = '';
     if (!heading.trim()) {
       error = 'Give your entry a heading.';
@@ -217,7 +244,7 @@
         <textarea aria-label="Body" placeholder="What would you like to remember?" bind:value={body}
           maxlength="100000" rows="5"></textarea>
         <TagEditor {available} bind:tags bind:query={tagQuery} {suggest}
-          suggestable={!!(heading.trim() || body.trim() || place || photos.some(photo => !photo.ai))}/>
+          suggestable={described || photos.some(own)}/>
         <LocationEditor bind:place bind:query={locationQuery}/>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple
           bind:this={picker} onchange={e => add(e.currentTarget.files)} />
@@ -232,7 +259,11 @@
               <button class="view" type="button" aria-label="View photo {i + 1}" onclick={() => viewing = i}>
                 <img src={photo.url} alt="" />
               </button>
-              {#if photo.ai}<span class="ai-label" title="AI-generated illustration">AI</span>{/if}
+              {#if photo.ai}<span class="ai-label" title="AI-generated illustration">AI</span>
+              {:else if photo.source}
+                <a class="ai-label" href={photo.source} target="_blank" rel="noopener noreferrer"
+                  title="Found on {siteName(photo.source)}">Web</a>
+              {/if}
               {#if i === 0}<span class="cover">Cover</span>{:else}
                 <button class="cover" type="button" aria-label="Make photo {i + 1} the cover"
                   onclick={() => { photos = [photo, ...photos.filter((_, n) => n !== i)]; }}>Set cover</button>
@@ -249,8 +280,14 @@
               <span>Add photos <small>or drop or paste them here</small></span>
             {/if}
           </button>
+          <button type="button" class={['upload', { small: photos.length > 0 }]} aria-label="Find images"
+            title="Sends this draft’s text, date and location to OpenRouter to suggest searches, and searches to Serper"
+            onclick={() => finding = true}>
+            <Search size={22} strokeWidth={1.7}/>
+            {#if !photos.length}<span>Find images <small>on the web</small></span>{/if}
+          </button>
           {#if !photos.length}
-            <button type="button" class="upload" disabled={drawing || !(heading.trim() || body.trim() || place)}
+            <button type="button" class="upload" disabled={drawing || !described}
               title="Sends this draft’s text, date and location to OpenRouter" onclick={illustrate}>
               <Paintbrush size={22} strokeWidth={1.7}/>
               <span aria-live="polite">{drawing ? 'Painting…' : 'Create illustration'} <small>with AI</small></span>
@@ -261,19 +298,24 @@
       </fieldset>
       <footer>
         <button class="secondary" type="button" disabled={busy} onclick={cancel}>Cancel</button>
-        <button class="primary" type="submit" disabled={busy || drawing}>
-          {busy ? 'Saving…' : initial ? 'Save changes' : 'Save entry'}
+        <button class="primary" type="submit" disabled={busy || drawing || importing > 0}>
+          {busy ? 'Saving…' : importing ? 'Adding image…' : initial ? 'Save changes' : 'Save entry'}
         </button>
       </footer>
     </form>
   {/if}
 </Dialog>
 
-<!-- Kept outside the editor dialog so that its clicks don't bubble there and close it. -->
+<!-- Kept outside the editor dialog so that their clicks don't bubble there and close it. -->
+{#if finding}
+  <ImageSearch added={photos.flatMap(photo => photo.origin ?? [])} add={addWebImage} remove={removeWebImage}
+    suggest={described ? searches : undefined} close={() => finding = false}/>
+{/if}
 {#if viewing !== null}
   <Dialog label="Photo preview" close={() => viewing = null} width="94vw" focus=".viewer">
     <div class="viewer" tabindex="-1">
-      <PhotoStage urls={photos.map(photo => photo.url)} ai={photos.map(photo => !!photo.ai)} label={heading.trim() || 'Entry'} zoomed
+      <PhotoStage urls={photos.map(photo => photo.url)} ai={photos.map(photo => !!photo.ai)}
+        sources={photos.map(photo => photo.source)} label={heading.trim() || 'Entry'} zoomed
         bind:index={() => viewing ?? 0, i => viewing = i} toggle={() => viewing = null}/>
       <button class="exit icon glass" type="button" aria-label="Close photo" onclick={() => viewing = null}>
         <X size={21}/>
@@ -307,16 +349,18 @@
   .photos { display: flex; gap: 14px; flex-wrap: wrap; padding: 13px 0; border-radius: 12px; }
   .photos.dragging, .upload:hover { background: var(--faint); }
   .upload {
-    flex: 1 1 260px; border: 1px dashed #c9c4ba; border-radius: 12px;
+    flex: 1 1 180px; padding: 0 14px; border: 1px dashed #c9c4ba; border-radius: 12px;
     height: 86px; background: #f9f8f4; font-weight: 600; font-size: 14px;
   }
   .upload:disabled { background: none; }
-  .upload.small { flex: none; }
+  .upload.small { flex: none; padding: 0; }
   .upload small { color: var(--muted); font-weight: 400; font-size: 14px; }
   .thumb, .small { width: 93px; height: 78px; position: relative; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; }
   .view { width: 100%; height: 100%; border-radius: 9px; cursor: zoom-in; }
-  .thumb .ai-label { position: absolute; top: 4px; left: 5px; pointer-events: none; }
+  .thumb .ai-label { position: absolute; top: 4px; left: 5px; }
+  .thumb span.ai-label { pointer-events: none; }
+  .thumb a.ai-label { text-decoration: none; }
   .cover, .remove { position: absolute; background: #24231fdf; color: white; }
   .cover { bottom: 4px; left: 5px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
   button.cover { background: #fffefae6; color: var(--ink); }

@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 
-from ai import illustrate, suggest_tags
+from ai import illustrate, suggest_queries, suggest_tags
 from database import DATABASE, HERE, Entry, EntryTag, Photo, init_db, make_engine, write_session
+from images import download, is_web_url, search_images
 from places import search
 
 MAX_CONTENT_LENGTH = 64 * 1024 * 1024
@@ -44,6 +45,7 @@ def entries(request: Request):
                 "heading": entry.heading, "body": entry.body,
                 "photos": [photo.id for photo in entry.photos],
                 "ai_photos": [photo.id for photo in entry.photos if photo.ai],
+                "sources": {photo.id: photo.source for photo in entry.photos if photo.source},
                 "tags": [tag.name for tag in entry.tags],
                 "location": None if entry.location is None else {
                     "name": entry.location, "country": entry.country, "lat": entry.lat, "lng": entry.lng,
@@ -159,6 +161,9 @@ def save(request: Request, data: FormData, entry_id: int | None = None):
     # Each position is an existing photo ID or a new file in the multipart form.
     order = form.getlist("photos")
     ai = set(form.getlist("ai"))
+    sources = {key: source for key in order if (source := form.get(f"source-{key}"))}
+    if not all(map(is_web_url, sources.values())):
+        raise HTTPException(400, "An image has an invalid source link. Remove it and try again.")
     new = {key: photo_data(file.file) for key in order if isinstance(file := data.get(key), UploadFile)}
     with write_session(request.app.state.engine) as db:
         if entry_id is None:
@@ -183,7 +188,7 @@ def save(request: Request, data: FormData, entry_id: int | None = None):
         photos = []
         for position, key in enumerate(order):
             if key in new:
-                item = Photo(data=new.pop(key), ai=key in ai)
+                item = Photo(data=new.pop(key), ai=key in ai, source=sources.get(key))
             elif key in old:
                 item = old.pop(key)
             else:
@@ -201,12 +206,39 @@ def draft_fields(form: FormData):
     return {name: value[:20_000] for name in fields if (value := form.get(name, "").strip())}
 
 
-@api.post("/images/generate")
-def generate_image(form: EntryForm):
+def described_draft(form: EntryForm):
     entry = draft_fields(form)
     if not any(entry.get(name) for name in ("heading", "body", "location")):
         raise HTTPException(400, "Add some text or a location first.")
+    return entry
+
+
+DescribedDraft = Annotated[dict, Depends(described_draft)]
+
+
+@api.post("/images/generate")
+def generate_image(entry: DescribedDraft):
     return Response(illustrate(entry), media_type="image/png")
+
+
+@api.post("/images/queries")
+def image_queries(entry: DescribedDraft):
+    return {"queries": suggest_queries(entry)}
+
+
+@api.post("/images/search")
+def image_search(form: EntryForm):
+    query, page = " ".join(form.get("q", "").split())[:200], form.get("page", "1")
+    if not query:
+        raise HTTPException(400, "Enter something to search for.")
+    if not re.fullmatch(r"[1-9][0-9]?", page):
+        raise HTTPException(400, "Please search again.")
+    return {"images": search_images(query, int(page))}
+
+
+@api.post("/images/import")
+def import_image(form: EntryForm):
+    return Response(photo_data(BytesIO(download(form.get("url", "")))), media_type="image/webp")
 
 
 @api.post("/tags/suggest")
