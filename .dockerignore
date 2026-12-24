@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+.svelte-kit
+build
+docs
+node_modules
+**/.venv
+**/__pycache__
+**/*.sqlite*
+backend/seed/seed.py
+backend/seed/photos
+backend/tests
